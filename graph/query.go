@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -186,86 +187,119 @@ func (g *Graph) findAllPaths(current, target ModuleKey, path []ModuleKey, visite
 // AllPathsLimit returns at most limit simple dependency paths from one module
 // to another, shortest first and, among paths of one length, in lexical
 // order of their module keys. complete reports whether every path was
-// returned. Unlike AllPaths, its cost is bounded by the paths it returns,
-// so a chain of shared dependencies with exponentially many paths cannot
-// make it run unbounded. A limit below 1 counts as 1.
+// returned. Unlike AllPaths, it finds each path with a bounded number of
+// breadth-first searches (Yen's k-shortest-paths algorithm), so a graph with
+// exponentially many paths, cyclic or not, cannot make it run unbounded. A
+// limit below 1 counts as 1. Duplicate edges count once.
 func (g *Graph) AllPathsLimit(from, to ModuleKey, limit int) (paths [][]ModuleKey, complete bool) {
 	limit = max(limit, 1)
 	if from == to {
 		return [][]ModuleKey{{from}}, true
 	}
-	remaining := g.edgesTo(to)
-	if _, ok := remaining[from]; !ok {
+	first := g.firstPath(from, to, nil, nil)
+	if first == nil {
 		return nil, true
 	}
-	// Iterative deepening: one depth-first pass per path length, children in
-	// key order, extending only prefixes that can still reach the target
-	// within the length.
-	for length := remaining[from]; length < len(g.Modules); length++ {
-		cut := false
-		onPath := map[ModuleKey]bool{from: true}
-		var walk func(path []ModuleKey)
-		walk = func(path []ModuleKey) {
-			for _, next := range g.sortedDependencies(path[len(path)-1]) {
-				left, reachable := remaining[next]
-				switch {
-				case !reachable || onPath[next]:
-					continue
-				case len(path)+left > length:
-					cut = true
-					continue
-				case next == to:
-					if len(path) == length { // shorter paths came from earlier passes
-						paths = append(paths, append(slices.Clone(path), next))
-					}
-				default:
-					onPath[next] = true
-					walk(append(path, next))
-					onPath[next] = false
-				}
-				if len(paths) > limit {
-					return
+	paths = [][]ModuleKey{first}
+	var candidates [][]ModuleKey
+	seen := map[string]bool{pathKey(first): true}
+	for len(paths) <= limit {
+		last := paths[len(paths)-1]
+		// Every path not found yet leaves some found path's prefix at a
+		// spur node: search from each spur node of the last path, banning
+		// the prefix's nodes and the edges found paths take from it.
+		for i := range len(last) - 1 {
+			prefix := last[:i+1]
+			bannedEdges := map[ModuleKey]bool{}
+			for _, p := range paths {
+				if len(p) > i+1 && slices.Equal(p[:i+1], prefix) {
+					bannedEdges[p[i+1]] = true
 				}
 			}
+			bannedNodes := make(map[ModuleKey]bool, i)
+			for _, k := range prefix[:i] {
+				bannedNodes[k] = true
+			}
+			spur := g.firstPath(last[i], to, bannedNodes, bannedEdges)
+			if spur == nil {
+				continue
+			}
+			candidate := append(slices.Clone(prefix[:i]), spur...)
+			if key := pathKey(candidate); !seen[key] {
+				seen[key] = true
+				candidates = append(candidates, candidate)
+			}
 		}
-		walk([]ModuleKey{from})
-		if len(paths) > limit {
-			return paths[:limit], false
+		if len(candidates) == 0 {
+			return paths, true
 		}
-		if !cut {
-			break
-		}
+		best := slices.MinFunc(candidates, comparePaths)
+		candidates = slices.DeleteFunc(candidates, func(p []ModuleKey) bool { return pathKey(p) == pathKey(best) })
+		paths = append(paths, best)
 	}
-	return paths, true
+	return paths[:limit], false
 }
 
-// edgesTo returns, for every module that reaches to, the fewest edges on a
-// path to it.
-func (g *Graph) edgesTo(to ModuleKey) map[ModuleKey]int {
-	if g.Modules[to] == nil {
+// firstPath returns the shortest path from from to to, lexically smallest
+// among equals, that avoids bannedNodes and leaves from by no edge into
+// bannedFirst; nil if there is none.
+func (g *Graph) firstPath(from, to ModuleKey, bannedNodes, bannedFirst map[ModuleKey]bool) []ModuleKey {
+	if g.Modules[from] == nil || g.Modules[to] == nil || bannedNodes[to] {
 		return nil
 	}
 	reverse := make(map[ModuleKey][]ModuleKey)
 	for key, node := range g.Modules {
+		if bannedNodes[key] {
+			continue
+		}
 		for _, dep := range node.Dependencies {
-			reverse[dep] = append(reverse[dep], key)
+			if key != from || !bannedFirst[dep] {
+				reverse[dep] = append(reverse[dep], key)
+			}
 		}
 	}
 	dist := map[ModuleKey]int{to: 0}
-	queue := []ModuleKey{to}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, prev := range reverse[cur] {
-			if _, seen := dist[prev]; !seen {
-				dist[prev] = dist[cur] + 1
+	for queue := []ModuleKey{to}; len(queue) > 0; queue = queue[1:] {
+		for _, prev := range reverse[queue[0]] {
+			if _, ok := dist[prev]; !ok && !bannedNodes[prev] {
+				dist[prev] = dist[queue[0]] + 1
 				queue = append(queue, prev)
 			}
 		}
 	}
-	return dist
+	if _, ok := dist[from]; !ok {
+		return nil
+	}
+	path := []ModuleKey{from}
+	for cur := from; cur != to; {
+		for _, next := range g.sortedDependencies(cur) {
+			if d, ok := dist[next]; ok && d == dist[cur]-1 && (cur != from || !bannedFirst[next]) {
+				cur = next
+				break
+			}
+		}
+		path = append(path, cur)
+	}
+	return path
 }
 
+// comparePaths orders paths by length, then lexically by module key.
+func comparePaths(a, b []ModuleKey) int {
+	if c := cmp.Compare(len(a), len(b)); c != 0 {
+		return c
+	}
+	return slices.CompareFunc(a, b, func(x, y ModuleKey) int { return strings.Compare(x.String(), y.String()) })
+}
+
+func pathKey(p []ModuleKey) string {
+	keys := make([]string, len(p))
+	for i, k := range p {
+		keys[i] = k.String()
+	}
+	return strings.Join(keys, " ")
+}
+
+// sortedDependencies returns key's dependencies in key order, each once.
 func (g *Graph) sortedDependencies(key ModuleKey) []ModuleKey {
 	node := g.Modules[key]
 	if node == nil {
@@ -273,7 +307,7 @@ func (g *Graph) sortedDependencies(key ModuleKey) []ModuleKey {
 	}
 	deps := slices.Clone(node.Dependencies)
 	slices.SortFunc(deps, func(a, b ModuleKey) int { return strings.Compare(a.String(), b.String()) })
-	return deps
+	return slices.Compact(deps)
 }
 
 // Explain returns a detailed explanation of why a module is at its current version.

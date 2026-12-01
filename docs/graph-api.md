@@ -71,8 +71,9 @@ paths := g.AllPaths(from, to)
 paths, complete := g.AllPathsLimit(from, to, 100)
 ```
 
-`AllPathsLimit` stops after the paths it returns, so prefer it for user-facing
-queries: a chain of shared dependencies can have exponentially many paths.
+`AllPathsLimit` finds each path with a bounded number of breadth-first searches
+(Yen's k-shortest-paths algorithm), so prefer it for user-facing queries: a
+chain of shared dependencies, cyclic or not, can have exponentially many paths.
 
 Reference: [`graph/query.go:111-183`](../graph/query.go#L111-L183)
 
