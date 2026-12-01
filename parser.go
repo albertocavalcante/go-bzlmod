@@ -31,6 +31,8 @@ const (
 	directiveGit                   = "git_override"
 	directiveArchive               = "archive_override"
 	directiveInclude               = "include"
+	literalTrue                    = "True"
+	literalFalse                   = "False"
 	attributeVersion               = "version"
 	attributeModuleName            = "module_name"
 	attributeCompatibilityLevel    = "compatibility_level"
@@ -76,6 +78,11 @@ func parseModuleWithRegistryVersion(filename string, content []byte, registryVer
 	f, err := build.ParseModule(filename, content)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
+	}
+	if registryVersion != "" && hasInclude(f) {
+		if f, err = dropRegistryModuleIncludes(f); err != nil {
+			return nil, err
+		}
 	}
 	info, err := extractModuleInfo(f, registryVersion)
 	if err != nil {
@@ -340,7 +347,7 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 		seen[name.Name] = true
 		if directive == directiveBazelDep && name.Name == attributeDevDependency {
 			boolean, ok := assign.RHS.(*build.Ident)
-			if !ok || (boolean.Name != "True" && boolean.Name != "False") {
+			if !ok || (boolean.Name != literalTrue && boolean.Name != literalFalse) {
 				return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
 			}
 		}

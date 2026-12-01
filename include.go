@@ -105,3 +105,66 @@ func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, 
 	}
 	return &build.File{Path: filename, Type: build.TypeModule, Stmt: stmts}, nil
 }
+
+// dropRegistryModuleIncludes applies Bazel's rule for include() in a module
+// from a registry. Any include() but a dev_dependency one fails the module
+// (ModuleFileFunction.compute, Bazel 9.3.3:
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java#L222),
+// and a dev_dependency one is ignored, as dev dependencies are for every
+// module but the root (ModuleThreadContext.include, Bazel 9.3.3:
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleThreadContext.java#L333).
+func dropRegistryModuleIncludes(f *build.File) (*build.File, error) {
+	stmts := make([]build.Expr, 0, len(f.Stmt))
+	nonDev := ""
+	for _, stmt := range f.Stmt {
+		call, ok := stmt.(*build.CallExpr)
+		if !ok || buildutil.FuncName(call) != directiveInclude {
+			stmts = append(stmts, stmt)
+			continue
+		}
+		start, _ := call.Span()
+		at := fmt.Sprintf("%s:%d:%d", f.Path, start.Line, start.LineRune)
+		dev, wellFormed := includeShape(call)
+		if !wellFormed {
+			return nil, &BadModuleError{Message: at + ": the `include` directive MUST be called with one positional " +
+				"string literal argument and, optionally, `dev_dependency` as a boolean literal"}
+		}
+		if !dev && nonDev == "" {
+			nonDev = at
+		}
+	}
+	// Bazel's syntax check covers the whole file before compute looks for a
+	// non-dev include(), so a malformed include() is reported first wherever
+	// it is.
+	if nonDev != "" {
+		return nil, &BadModuleError{Message: "include() directive found at " + nonDev +
+			", but it can only be used in the root module or in modules with non-registry overrides"}
+	}
+	return &build.File{Path: f.Path, Type: f.Type, Stmt: stmts}, nil
+}
+
+// includeShape reports whether an include() call has the one shape Bazel
+// accepts, a string literal label and an optional dev_dependency = True or
+// False (CompiledModuleFile's syntax check, Bazel 9.3.3), and whether it is
+// a dev_dependency include.
+func includeShape(call *build.CallExpr) (dev, ok bool) {
+	if n := len(call.List); n == 0 || n > 2 {
+		return false, false
+	}
+	if _, isString := call.List[0].(*build.StringExpr); !isString {
+		return false, false
+	}
+	if len(call.List) == 1 {
+		return false, true
+	}
+	kw, ok := call.List[1].(*build.AssignExpr)
+	if !ok {
+		return false, false
+	}
+	name, nameOK := kw.LHS.(*build.Ident)
+	value, valueOK := kw.RHS.(*build.Ident)
+	if !nameOK || !valueOK || name.Name != attributeDevDependency || (value.Name != literalTrue && value.Name != literalFalse) {
+		return false, false
+	}
+	return value.Name == literalTrue, true
+}

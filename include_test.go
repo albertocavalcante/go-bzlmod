@@ -188,17 +188,48 @@ func TestIncludeSymlinkCannotLeaveTheModule(t *testing.T) {
 	}
 }
 
-// Bazel rejects a non-dev include() in a module from a registry
-// (ModuleFileFunction.compute, Bazel 9.3.3); go-bzlmod reports it as
-// unsupported.
-func TestRegistryModuleIncludeIsUnsupported(t *testing.T) {
-	files := map[string]string{
-		"/modules/alpha/1.0/MODULE.bazel": discoveryModule("alpha", "1.0") + `include("//:deps.MODULE.bazel")`,
-	}
-	result, err := Resolve(context.Background(), ContentSource(discoveryModule("root", "1.0")+discoveryDep("alpha", "1.0")),
-		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)))
-	if result != nil || !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "alpha@1.0") {
-		t.Fatalf("got result=%v err=%v; want ErrUnsupported naming alpha@1.0", result, err)
+// A module from a registry may call include() only with dev_dependency =
+// True, which Bazel then ignores; any other include() fails the module
+// (ModuleFileFunction.compute and ModuleThreadContext.include, Bazel 9.3.3).
+func TestRegistryModuleIncludes(t *testing.T) {
+	const notAllowed = "include() directive found at MODULE.bazel:2:1, but it can only be used in the root module or in modules with non-registry overrides"
+	const badShape = "MODULE.bazel:2:1: the `include` directive MUST be called with one positional string literal argument and, optionally, `dev_dependency` as a boolean literal"
+	for _, tc := range []struct {
+		name, include, wantErr string
+	}{
+		{"dev include is ignored", `include("//:dev.MODULE.bazel", dev_dependency = True)`, ""},
+		{"include", `include("//:deps.MODULE.bazel")`, notAllowed},
+		{"dev_dependency = False", `include("//:deps.MODULE.bazel", dev_dependency = False)`, notAllowed},
+		{"label keyword", `include(label = "//:dev.MODULE.bazel", dev_dependency = True)`, badShape},
+		{"computed label", `include(LABEL, dev_dependency = True)`, badShape},
+		{"computed dev_dependency", `include("//:dev.MODULE.bazel", dev_dependency = DEV)`, badShape},
+		{
+			"malformed after non-dev", `include("//:deps.MODULE.bazel")` + "\n" + `include(label = "//:x.MODULE.bazel")`,
+			strings.Replace(badShape, "MODULE.bazel:2:1", "MODULE.bazel:3:1", 1),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{
+				"/modules/alpha/1.0/MODULE.bazel": discoveryModule("alpha", "1.0") + tc.include + "\n" + discoveryDep("beta", "1.0"),
+				"/modules/beta/1.0/MODULE.bazel":  discoveryModule("beta", "1.0"),
+			}
+			result, err := Resolve(context.Background(), ContentSource(discoveryModule("root", "1.0")+discoveryDep("alpha", "1.0")),
+				WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, want := resolvedCoordinates(result), []string{"alpha@1.0", "beta@1.0"}; !slices.Equal(got, want) {
+					t.Fatalf("resolved %v, want %v", got, want)
+				}
+				return
+			}
+			var bad *BadModuleError
+			if result != nil || !errors.As(err, &bad) || bad.Error() != tc.wantErr || errors.Is(err, errors.ErrUnsupported) ||
+				!strings.Contains(err.Error(), "alpha@1.0") {
+				t.Fatalf("got result=%v err=%v; want a BadModuleError %q naming alpha@1.0", result, err, tc.wantErr)
+			}
+		})
 	}
 }
 

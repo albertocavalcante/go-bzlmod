@@ -87,6 +87,7 @@ order; selection honors context cancellation.
 | Root `local_path_override`                                          | Reads the local target's real dependencies; FileSource resolves relative paths beside the root file       |
 | Used `git_override` / `archive_override`                            | `errors.ErrUnsupported`; `WithUnfetchedSourceOverrides` keeps them with unknown deps                      |
 | `include` in FileSource and `local_path_override` targets           | Followed as Bazel does: main-repository labels, no cycles, no `module()` in an included file              |
+| `include` in a registry module                                      | `dev_dependency` includes ignored, as in Bazel; any other include is a `BadModuleError`                   |
 | `include` in `ContentSource`, computed selecting arguments, aliases | Returns `errors.ErrUnsupported`; no silent empty dependency result                                        |
 | Module extension and toolchain declarations                         | Not evaluated; their generated repositories are outside the resolved graph                                |
 | Bazel version emulation                                             | Optional `WithBazelVersion`; uses the checked-in `MODULE.tools` table, with custom lookup/transform hooks |
