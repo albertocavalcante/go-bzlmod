@@ -278,7 +278,9 @@ type Node struct {
 In `ResolutionList.Graph`, `RequestedVersions` holds the version each
 dependent's `MODULE.bazel` declares for the module, before selection and
 overrides, and `DevDependency` is true for a module reachable only through root
-`dev_dependency` modules. `Selection` is not filled by `Resolve`.
+`dev_dependency` modules. An edge that no `bazel_dep` declares, such as the
+implicit ones to `bazel_tools` and the modules its `MODULE.tools` requires, has
+no `RequestedVersions` entry. `Selection` is not filled by `Resolve`.
 
 Reference: [`graph/types.go:25-47`](../graph/types.go#L25-L47)
 

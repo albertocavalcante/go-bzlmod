@@ -3,6 +3,7 @@ package gobzlmod
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/albertocavalcante/go-bzlmod/graph"
@@ -42,22 +43,19 @@ func TestResolveGraphRecordsRequestsAndDevModules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var requested []string
+	var chains []string
 	for _, chain := range explanation.DependencyChains {
-		requested = append(requested, chain.RequestedVersion)
+		chains = append(chains, chain.String())
 	}
-	if len(requested) == 0 || slicesContainsEmpty(requested) {
-		t.Errorf("Explain chains carry requested versions %q, want every one set", requested)
+	slices.Sort(chains)
+	wantChains := []string{
+		"root@1.0 -> alpha@2.0 (requested 1.0)",
+		"root@1.0 -> beta@1.0 -> alpha@2.0 (requested 2.0)",
+		"root@1.0 -> tool@1.0 -> alpha@2.0 (requested 1.0)",
 	}
-}
-
-func slicesContainsEmpty(s []string) bool {
-	for _, v := range s {
-		if v == "" {
-			return true
-		}
+	if !slices.Equal(chains, wantChains) {
+		t.Errorf("Explain chains = %q, want %q", chains, wantChains)
 	}
-	return false
 }
 
 func TestResolveGraphRequestsKeepDeclaredVersionUnderOverride(t *testing.T) {
