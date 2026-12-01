@@ -115,6 +115,7 @@ func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, 
 // https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleThreadContext.java#L333).
 func dropRegistryModuleIncludes(f *build.File) (*build.File, error) {
 	stmts := make([]build.Expr, 0, len(f.Stmt))
+	nonDev := ""
 	for _, stmt := range f.Stmt {
 		call, ok := stmt.(*build.CallExpr)
 		if !ok || buildutil.FuncName(call) != directiveInclude {
@@ -124,14 +125,20 @@ func dropRegistryModuleIncludes(f *build.File) (*build.File, error) {
 		start, _ := call.Span()
 		at := fmt.Sprintf("%s:%d:%d", f.Path, start.Line, start.LineRune)
 		dev, wellFormed := includeShape(call)
-		switch {
-		case !wellFormed:
+		if !wellFormed {
 			return nil, &BadModuleError{Message: at + ": the `include` directive MUST be called with one positional " +
 				"string literal argument and, optionally, `dev_dependency` as a boolean literal"}
-		case !dev:
-			return nil, &BadModuleError{Message: "include() directive found at " + at +
-				", but it can only be used in the root module or in modules with non-registry overrides"}
 		}
+		if !dev && nonDev == "" {
+			nonDev = at
+		}
+	}
+	// Bazel's syntax check covers the whole file before compute looks for a
+	// non-dev include(), so a malformed include() is reported first wherever
+	// it is.
+	if nonDev != "" {
+		return nil, &BadModuleError{Message: "include() directive found at " + nonDev +
+			", but it can only be used in the root module or in modules with non-registry overrides"}
 	}
 	return &build.File{Path: f.Path, Type: f.Type, Stmt: stmts}, nil
 }

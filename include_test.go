@@ -203,6 +203,10 @@ func TestRegistryModuleIncludes(t *testing.T) {
 		{"label keyword", `include(label = "//:dev.MODULE.bazel", dev_dependency = True)`, badShape},
 		{"computed label", `include(LABEL, dev_dependency = True)`, badShape},
 		{"computed dev_dependency", `include("//:dev.MODULE.bazel", dev_dependency = DEV)`, badShape},
+		{
+			"malformed after non-dev", `include("//:deps.MODULE.bazel")` + "\n" + `include(label = "//:x.MODULE.bazel")`,
+			strings.Replace(badShape, "MODULE.bazel:2:1", "MODULE.bazel:3:1", 1),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{
