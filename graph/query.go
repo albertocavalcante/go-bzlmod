@@ -1,7 +1,9 @@
 package graph
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -180,6 +182,132 @@ func (g *Graph) findAllPaths(current, target ModuleKey, path []ModuleKey, visite
 			g.findAllPaths(dep, target, append(path, dep), visited, result)
 		}
 	}
+}
+
+// AllPathsLimit returns at most limit simple dependency paths from one module
+// to another, shortest first and, among paths of one length, in lexical
+// order of their module keys. complete reports whether every path was
+// returned. Unlike AllPaths, it finds each path with a bounded number of
+// breadth-first searches (Yen's k-shortest-paths algorithm), so a graph with
+// exponentially many paths, cyclic or not, cannot make it run unbounded. A
+// limit below 1 counts as 1. Duplicate edges count once.
+func (g *Graph) AllPathsLimit(from, to ModuleKey, limit int) (paths [][]ModuleKey, complete bool) {
+	limit = max(limit, 1)
+	if from == to {
+		return [][]ModuleKey{{from}}, true
+	}
+	first := g.firstPath(from, to, nil, nil)
+	if first == nil {
+		return nil, true
+	}
+	paths = [][]ModuleKey{first}
+	var candidates [][]ModuleKey
+	seen := map[string]bool{pathKey(first): true}
+	for len(paths) <= limit {
+		last := paths[len(paths)-1]
+		// Every path not found yet leaves some found path's prefix at a
+		// spur node: search from each spur node of the last path, banning
+		// the prefix's nodes and the edges found paths take from it.
+		for i := range len(last) - 1 {
+			prefix := last[:i+1]
+			bannedEdges := map[ModuleKey]bool{}
+			for _, p := range paths {
+				if len(p) > i+1 && slices.Equal(p[:i+1], prefix) {
+					bannedEdges[p[i+1]] = true
+				}
+			}
+			bannedNodes := make(map[ModuleKey]bool, i)
+			for _, k := range prefix[:i] {
+				bannedNodes[k] = true
+			}
+			spur := g.firstPath(last[i], to, bannedNodes, bannedEdges)
+			if spur == nil {
+				continue
+			}
+			candidate := append(slices.Clone(prefix[:i]), spur...)
+			if key := pathKey(candidate); !seen[key] {
+				seen[key] = true
+				candidates = append(candidates, candidate)
+			}
+		}
+		if len(candidates) == 0 {
+			return paths, true
+		}
+		best := slices.MinFunc(candidates, comparePaths)
+		candidates = slices.DeleteFunc(candidates, func(p []ModuleKey) bool { return pathKey(p) == pathKey(best) })
+		paths = append(paths, best)
+	}
+	return paths[:limit], false
+}
+
+// firstPath returns the shortest path from from to to, lexically smallest
+// among equals, that avoids bannedNodes and leaves from by no edge into
+// bannedFirst; nil if there is none.
+func (g *Graph) firstPath(from, to ModuleKey, bannedNodes, bannedFirst map[ModuleKey]bool) []ModuleKey {
+	if g.Modules[from] == nil || g.Modules[to] == nil || bannedNodes[to] {
+		return nil
+	}
+	reverse := make(map[ModuleKey][]ModuleKey)
+	for key, node := range g.Modules {
+		if bannedNodes[key] {
+			continue
+		}
+		for _, dep := range node.Dependencies {
+			if key != from || !bannedFirst[dep] {
+				reverse[dep] = append(reverse[dep], key)
+			}
+		}
+	}
+	dist := map[ModuleKey]int{to: 0}
+	for queue := []ModuleKey{to}; len(queue) > 0; queue = queue[1:] {
+		for _, prev := range reverse[queue[0]] {
+			if _, ok := dist[prev]; !ok && !bannedNodes[prev] {
+				dist[prev] = dist[queue[0]] + 1
+				queue = append(queue, prev)
+			}
+		}
+	}
+	if _, ok := dist[from]; !ok {
+		return nil
+	}
+	path := []ModuleKey{from}
+	for cur := from; cur != to; {
+		for _, next := range g.sortedDependencies(cur) {
+			if d, ok := dist[next]; ok && d == dist[cur]-1 && (cur != from || !bannedFirst[next]) {
+				cur = next
+				break
+			}
+		}
+		path = append(path, cur)
+	}
+	return path
+}
+
+// comparePaths orders paths by length, then lexically by module key.
+func comparePaths(a, b []ModuleKey) int {
+	if c := cmp.Compare(len(a), len(b)); c != 0 {
+		return c
+	}
+	return slices.CompareFunc(a, b, func(x, y ModuleKey) int { return strings.Compare(x.String(), y.String()) })
+}
+
+func pathKey(p []ModuleKey) string {
+	keys := make([]string, len(p))
+	for i, k := range p {
+		keys[i] = k.String()
+	}
+	return strings.Join(keys, " ")
+}
+
+// sortedDependencies returns key's dependencies in key order, each once.
+func (g *Graph) sortedDependencies(key ModuleKey) []ModuleKey {
+	node := g.Modules[key]
+	if node == nil {
+		return nil
+	}
+	deps := slices.Clone(node.Dependencies)
+	slices.SortFunc(deps, func(a, b ModuleKey) int { return strings.Compare(a.String(), b.String()) })
+	return slices.Compact(deps)
 }
 
 // Explain returns a detailed explanation of why a module is at its current version.

@@ -50,7 +50,7 @@ for _, chain := range chains {
 
 Reference: [`graph/query.go:246-260`](../graph/query.go#L246-L260)
 
-### Path / AllPaths
+### Path / AllPaths / AllPathsLimit
 
 Find dependency paths between modules:
 
@@ -63,9 +63,17 @@ to := graph.ModuleKey{Name: "protobuf", Version: "3.19.2"}
 path := g.Path(from, to)
 // [my_project@1.0.0, rules_go@0.50.1, protobuf@3.19.2]
 
-// All paths (can be expensive for large graphs)
+// All paths (exponential in shared dependencies; unbounded)
 paths := g.AllPaths(from, to)
+
+// At most 100 simple paths, shortest first, then in lexical order of their
+// module keys; complete is false when more exist
+paths, complete := g.AllPathsLimit(from, to, 100)
 ```
+
+`AllPathsLimit` finds each path with a bounded number of breadth-first searches
+(Yen's k-shortest-paths algorithm), so prefer it for user-facing queries: a
+chain of shared dependencies, cyclic or not, can have exponentially many paths.
 
 Reference: [`graph/query.go:111-183`](../graph/query.go#L111-L183)
 
