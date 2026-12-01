@@ -195,14 +195,29 @@ func sourceInfoFromRegistry(source *registrytypes.Source) *SourceInfo {
 }
 
 func sourceInfoFromOverride(override Override) *SourceInfo {
-	if override.Type != overrideTypeLocalPath || override.Path == "" {
-		return nil
+	switch override.Type {
+	case overrideTypeLocalPath:
+		if override.Path == "" {
+			return nil
+		}
+		return &SourceInfo{Type: overrideTypeLocalPath, Path: override.Path}
+	case overrideTypeGit:
+		return &SourceInfo{
+			Type:        "git_repository",
+			Remote:      override.Remote,
+			Commit:      override.Commit,
+			Tag:         override.Tag,
+			Branch:      override.Branch,
+			StripPrefix: override.StripPrefix,
+		}
+	case overrideTypeArchive:
+		info := &SourceInfo{Type: overrideTypeArchive, Integrity: override.Integrity, StripPrefix: override.StripPrefix}
+		if len(override.URLs) > 0 {
+			info.URL = override.URLs[0]
+		}
+		return info
 	}
-
-	return &SourceInfo{
-		Type: overrideTypeLocalPath,
-		Path: override.Path,
-	}
+	return nil
 }
 
 func enrichResolutionList(ctx context.Context, reg Registry, opts ResolutionOptions, overrides []Override, list *ResolutionList) error {

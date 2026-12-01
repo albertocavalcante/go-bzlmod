@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -101,6 +102,9 @@ func checkFieldCompatibility(rootModule *ModuleInfo, bazelVersion string) []stri
 type selectionResolver struct {
 	registry Registry
 	options  ResolutionOptions
+	// unfetched maps each override that buildDepGraph stubbed (see
+	// UnfetchedSourceOverrides) to its override type.
+	unfetched map[string]string
 }
 
 // buildRegistry constructs a Registry from ResolutionOptions.
@@ -227,14 +231,23 @@ func parseLocalPathOverrideModule(path string) (*ModuleInfo, error) {
 }
 
 // loadSourceOverride keeps source acquisition at an explicit I/O boundary.
-func loadSourceOverride(override Override) (*ModuleInfo, error) {
+// Bazel fetches every non-registry override and reads its MODULE.bazel
+// (ModuleFileFunction.getModuleFile, Bazel 9.3.3:
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java#L747).
+// Only local paths are read here. With unfetched, a git or archive override
+// stands in as a module without dependencies and stubbed reports it.
+func loadSourceOverride(override Override, unfetched bool) (info *ModuleInfo, stubbed bool, err error) {
 	if override.Type != overrideTypeLocalPath {
-		return nil, &UnsupportedInputError{Directive: override.Type + "_override"}
+		if unfetched {
+			return &ModuleInfo{}, true, nil
+		}
+		return nil, false, &UnsupportedInputError{Directive: override.Type + "_override"}
 	}
 	if override.Path == "" {
-		return nil, fmt.Errorf("local_path_override requires a nonempty path")
+		return nil, false, fmt.Errorf("local_path_override requires a nonempty path")
 	}
-	return parseLocalPathOverrideModule(override.Path)
+	info, err = parseLocalPathOverrideModule(override.Path)
+	return info, false, err
 }
 
 // addBuiltinBazelToolsDeps adds Bazel's built-in bazel_tools module (and, for
@@ -286,6 +299,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 	modules := make(map[selection.ModuleKey]*selection.Module)
 	moduleInfoCache := make(map[string]*ModuleInfo)
 	overrideMap := overrideIndex(rootModule.Overrides)
+	r.unfetched = make(map[string]string)
 
 	buildDepSpecs := func(deps []Dependency, isRoot bool) []selection.DepSpec {
 		specs := r.buildDepSpecs(deps, isRoot, overrideMap)
@@ -377,7 +391,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 			if override, ok := overrideMap[dep.Name]; ok {
 				switch override.Type {
 				case overrideTypeGit, overrideTypeLocalPath, overrideTypeArchive:
-					localModule, err := loadSourceOverride(override)
+					localModule, stubbed, err := loadSourceOverride(override, r.options.UnfetchedSourceOverrides)
 					if err != nil {
 						cancel()
 						wg.Wait()
@@ -387,6 +401,9 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 					localDeps := buildDepSpecs(localModule.Dependencies, false)
 					localNodepDeps := buildDepSpecs(localModule.NodepDependencies, false)
 					mu.Lock()
+					if stubbed {
+						r.unfetched[dep.Name] = override.Type
+					}
 					if !visited[key] {
 						visited[key] = true
 						modules[key] = &selection.Module{Key: key, Deps: localDeps, NodepDeps: localNodepDeps, CompatLevel: localModule.CompatibilityLevel}
@@ -639,6 +656,7 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 
 		isDevDep := devReachable[key] && !prodReachable[key]
 		unused := !usedKeys[key]
+		_, depsUnknown := r.unfetched[key.Name]
 
 		resolved.Modules = append(resolved.Modules, ModuleToResolve{
 			Name:           key.Name,
@@ -649,6 +667,8 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 			DependencyKeys: dependencyKeys,
 			RequiredBy:     requiredBy,
 			Unused:         unused,
+
+			DependenciesUnknown: depsUnknown,
 		})
 	}
 
@@ -658,6 +678,16 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 		}
 		return cmp.Compare(a.Version, b.Version)
 	})
+	// Selection merges versions over every discovered module (Selection.run,
+	// Bazel 9.3.3: https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/Selection.java#L286-L291),
+	// so a stub's unknown dependencies could have raised versions even when
+	// the stub itself was pruned: warn for every stub.
+	resolved.UnfetchedOverrides = slices.Sorted(maps.Keys(r.unfetched))
+	for _, name := range resolved.UnfetchedOverrides {
+		resolved.Warnings = append(resolved.Warnings, fmt.Sprintf(
+			"%s: %s_override source was not fetched; its dependencies are unknown, so other modules may be listed at lower versions than Bazel selects",
+			name, r.unfetched[name]))
+	}
 
 	resolved.Graph = buildSelectionGraph(rootModule, sourceGraph, prodStarts, devStarts, builtinStarts, prodReachable, devReachable, builtinReachable, r.options.IncludeUnusedModules, r.options.IncludeBuiltinModules)
 	moduleDepths := calculateModuleDepthsSelection(resolved.Graph)

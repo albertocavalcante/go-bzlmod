@@ -85,7 +85,7 @@ order; selection honors context cancellation.
 | Literal top-level `module` and `bazel_dep`                          | Supported, including explicit zero compatibility constraints                                              |
 | Root `single_version_override` / `multiple_version_override`        | Version selection and registry overrides                                                                  |
 | Root `local_path_override`                                          | Reads the local target's real dependencies; FileSource resolves relative paths beside the root file       |
-| Used `git_override` / `archive_override`                            | Returns `errors.ErrUnsupported`; source acquisition is not implemented                                    |
+| Used `git_override` / `archive_override`                            | `errors.ErrUnsupported`; `WithUnfetchedSourceOverrides` keeps them with unknown deps                      |
 | `include`, computed selecting arguments, selecting-function aliases | Returns `errors.ErrUnsupported`; no silent empty dependency result                                        |
 | Module extension and toolchain declarations                         | Not evaluated; their generated repositories are outside the resolved graph                                |
 | Bazel version emulation                                             | Optional `WithBazelVersion`; uses the checked-in `MODULE.tools` table, with custom lookup/transform hooks |

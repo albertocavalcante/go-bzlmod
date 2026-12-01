@@ -9,6 +9,10 @@
 package gobzlmod
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"regexp"
@@ -213,13 +217,19 @@ func extractModuleInfo(f *build.File, registryVersion string) (*ModuleInfo, erro
 				info.Overrides = append(info.Overrides, override)
 			}
 
-		// Reference: ModuleFileGlobals.gitOverride() - lines 608-672
-		// See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
+		// Bazel forwards the other keyword arguments to git_repository:
+		// ModuleFileGlobals.gitOverride(), Bazel 9.3.3
+		// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java#L1138
 		case directiveGit:
 			seenOtherDirective = true
 			override := Override{
-				Type:       "git",
-				ModuleName: buildutil.String(call, attributeModuleName),
+				Type:        "git",
+				ModuleName:  buildutil.String(call, attributeModuleName),
+				Remote:      buildutil.String(call, "remote"),
+				Commit:      buildutil.String(call, "commit"),
+				Tag:         buildutil.String(call, "tag"),
+				Branch:      buildutil.String(call, "branch"),
+				StripPrefix: buildutil.String(call, "strip_prefix"),
 			}
 			if override.ModuleName != "" {
 				info.Overrides = append(info.Overrides, override)
@@ -238,14 +248,21 @@ func extractModuleInfo(f *build.File, registryVersion string) (*ModuleInfo, erro
 				info.Overrides = append(info.Overrides, override)
 			}
 
-		// Reference: ModuleFileGlobals.archiveOverride() - lines 536-606
-		// See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
+		// Bazel forwards the other keyword arguments to http_archive:
+		// ModuleFileGlobals.archiveOverride(), Bazel 9.3.3
+		// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java#L1093
 		case directiveArchive:
 			seenOtherDirective = true
 			override := Override{
-				Type:       "archive",
-				ModuleName: buildutil.String(call, attributeModuleName),
+				Type:        "archive",
+				ModuleName:  buildutil.String(call, attributeModuleName),
+				Integrity:   cmp.Or(buildutil.String(call, "integrity"), sha256Integrity(buildutil.String(call, "sha256"))),
+				StripPrefix: buildutil.String(call, "strip_prefix"),
 			}
+			if url := buildutil.String(call, "url"); url != "" {
+				override.URLs = append(override.URLs, url)
+			}
+			override.URLs = append(override.URLs, buildutil.StringList(call, "urls")...)
 			if override.ModuleName != "" {
 				info.Overrides = append(info.Overrides, override)
 			}
@@ -397,4 +414,14 @@ func validateDirectivePlacement(f *build.File) error {
 func parseIntegerToken(token string) (int, error) {
 	value, err := strconv.ParseInt(token, 0, 32)
 	return int(value), err
+}
+
+// sha256Integrity converts an http_archive sha256 attribute (hex) to the
+// Subresource Integrity form of its integrity attribute, or "" if invalid.
+func sha256Integrity(hexDigest string) string {
+	digest, err := hex.DecodeString(hexDigest)
+	if err != nil || len(digest) != sha256.Size {
+		return ""
+	}
+	return "sha256-" + base64.StdEncoding.EncodeToString(digest)
 }

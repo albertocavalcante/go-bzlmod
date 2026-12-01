@@ -127,6 +127,23 @@ type Override struct {
 
 	// Path is the local filesystem path for local_path overrides.
 	Path string `json:"path,omitempty"`
+
+	// Remote, Commit, Tag and Branch locate a git override (git_repository
+	// attributes). Empty when absent or not a string literal.
+	Remote string `json:"remote,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Tag    string `json:"tag,omitempty"`
+	Branch string `json:"branch,omitempty"`
+
+	// URLs and Integrity locate an archive override (http_archive url and
+	// urls attributes, url first; non-literal entries are skipped). Integrity
+	// is the integrity attribute, or sha256 converted to SRI form.
+	// StripPrefix applies to git and archive overrides. Neither kind keeps
+	// patches, patch_cmds or patch_strip, nor git's init_submodules, so these
+	// fields do not show whether the source is modified.
+	URLs        []string `json:"urls,omitempty"`
+	Integrity   string   `json:"integrity,omitempty"`
+	StripPrefix string   `json:"strip_prefix,omitempty"`
 }
 
 // ResolutionList contains the final resolved dependency set after MVS.
@@ -144,6 +161,11 @@ type ResolutionList struct {
 	// Warnings contains non-fatal issues encountered during resolution.
 	// For example, yanked version warnings when YankedVersionWarn is used.
 	Warnings []string `json:"warnings,omitempty"`
+
+	// UnfetchedOverrides names, sorted, every git or archive override that
+	// UnfetchedSourceOverrides kept without reading its MODULE.bazel,
+	// including overrides that selection pruned from Modules.
+	UnfetchedOverrides []string `json:"unfetched_overrides,omitempty"`
 
 	// RegistryFileHashes records Bazel-style registry file accesses made during
 	// resolution when TraceRegistryFiles is enabled.
@@ -226,6 +248,12 @@ type ModuleToResolve struct {
 	// It is populated when TraceRegistryFiles is enabled.
 	// It can describe archive, git_repository, or local_path sources.
 	Source *SourceInfo `json:"source,omitempty"`
+
+	// DependenciesUnknown reports a git or archive override resolved with
+	// UnfetchedSourceOverrides: its MODULE.bazel was not read, so it lists no
+	// dependencies, modules that only it requires are missing, and other
+	// modules may be listed at lower versions than Bazel selects.
+	DependenciesUnknown bool `json:"dependencies_unknown,omitempty"`
 }
 
 // SourceInfo describes how to fetch a module's source code.
@@ -258,6 +286,9 @@ type SourceInfo struct {
 
 	// Tag is the Git tag to checkout (alternative to Commit).
 	Tag string `json:"tag,omitempty"`
+
+	// Branch is the Git branch to checkout (git_override only).
+	Branch string `json:"branch,omitempty"`
 
 	// --- Local path fields ---
 
@@ -481,8 +512,16 @@ type ResolutionOptions struct {
 	// TraceRegistryFiles enables Bazel-style registry tracing.
 	// When enabled, ResolutionList.RegistryFileHashes is populated with the
 	// MODULE.bazel and source.json files touched during resolution, and
-	// ModuleToResolve.Source is hydrated for registry-backed modules.
+	// ModuleToResolve.Source is hydrated for registry-backed and overridden
+	// modules.
 	TraceRegistryFiles bool
+
+	// UnfetchedSourceOverrides resolves a used git_override or
+	// archive_override without fetching it: the module is kept with an empty
+	// version, DependenciesUnknown set and a warning. Bazel fetches the source
+	// and reads its MODULE.bazel, so the result can miss modules and select
+	// lower versions. Default false: such overrides return errors.ErrUnsupported.
+	UnfetchedSourceOverrides bool
 
 	// DirectDepsMode controls validation of direct dependency versions.
 	// When enabled, checks if declared versions match resolved versions.
