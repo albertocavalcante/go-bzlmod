@@ -14,7 +14,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -31,6 +30,7 @@ const (
 	directiveLocalPath             = "local_path_override"
 	directiveGit                   = "git_override"
 	directiveArchive               = "archive_override"
+	directiveInclude               = "include"
 	attributeVersion               = "version"
 	attributeModuleName            = "module_name"
 	attributeCompatibilityLevel    = "compatibility_level"
@@ -45,17 +45,15 @@ const (
 // See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
 var bazelCompatibilityPattern = regexp.MustCompile(`^(>=|<=|>|<|-)(\d+\.){2}\d+$`)
 
-// ParseModuleFile reads and parses a MODULE.bazel file from disk.
-// This is a convenience wrapper around ParseModuleContent.
+// ParseModuleFile reads and parses a MODULE.bazel file from disk. Unlike
+// ParseModuleContent, it follows include() calls as the root module does,
+// dev_dependency ones too, reading included files relative to the file's
+// directory.
 //
 // For more advanced parsing with error diagnostics and position information,
 // use the ast package instead.
 func ParseModuleFile(filename string) (*ModuleInfo, error) {
-	data, err := os.ReadFile(filename) // #nosec G304 -- intentional file read by caller-provided path
-	if err != nil {
-		return nil, fmt.Errorf("read module file: %w", err)
-	}
-	return parseModule(filename, data)
+	return parseModuleFile(filename, false)
 }
 
 // ParseModuleContent parses the content of a MODULE.bazel file.
@@ -115,7 +113,7 @@ func extractModuleInfo(f *build.File, registryVersion string) (*ModuleInfo, erro
 		}
 
 		funcName := buildutil.FuncName(call)
-		if funcName == "include" {
+		if funcName == directiveInclude {
 			return nil, &UnsupportedInputError{Directive: funcName}
 		}
 		if err := validateLiteralArguments(call, funcName, registryVersion != ""); err != nil {
@@ -389,7 +387,7 @@ func validateDirectivePlacement(f *build.File) error {
 			return
 		}
 		switch ident.Name {
-		case directiveModule, directiveBazelDep, directiveSingleVersion, directiveMultipleVersion, directiveLocalPath, directiveGit, directiveArchive, "include":
+		case directiveModule, directiveBazelDep, directiveSingleVersion, directiveMultipleVersion, directiveLocalPath, directiveGit, directiveArchive, directiveInclude:
 			// Keyword names are not references to builtin values.
 			if len(stack) >= 2 {
 				if assign, ok := stack[len(stack)-1].(*build.AssignExpr); ok && assign.LHS == ident {

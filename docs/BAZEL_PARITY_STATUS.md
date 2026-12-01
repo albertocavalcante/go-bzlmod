@@ -70,9 +70,9 @@ benchmark to the parent implementation, limiting it to 8 and 14 choices.
 2. Refresh the registry fixture deliberately for newer implicit tool coordinates, record its exact
    revision, and rerun the full saved and live matrix. Separate unavailable fixtures from algorithm
    failures in the evidence.
-3. Implement source acquisition and Starlark/include evaluation only behind explicit IO boundaries.
-   Current unsupported selecting inputs return `errors.ErrUnsupported`; extension-generated
-   repositories are outside this graph.
+3. Implement source acquisition and Starlark evaluation only behind explicit IO boundaries.
+   `include()` is followed in files read from disk. Current unsupported selecting inputs return
+   `errors.ErrUnsupported`; extension-generated repositories are outside this graph.
 4. Automatic vendor and lockfile resolution modes remain reserved. A future lockfile integration
    must verify bytes before they drive transitive requests, preserve existing extension/unknown
    data, and commit updates atomically after all target checks succeed. Current non-default options

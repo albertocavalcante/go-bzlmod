@@ -73,11 +73,15 @@ type ModuleSource interface {
 }
 
 // ContentSource resolves from MODULE.bazel content provided as a string.
+// It has no directory to read included files from, so include() returns
+// errors.ErrUnsupported; use FileSource for such modules.
 type ContentSource string
 
 func (ContentSource) moduleSource() {}
 
-// FileSource resolves from a MODULE.bazel file at the given path.
+// FileSource resolves from a MODULE.bazel file at the given path, following
+// its include() calls relative to the file's directory. Dev dependency
+// includes are followed only with WithDevDeps.
 type FileSource string
 
 func (FileSource) moduleSource() {}
@@ -155,7 +159,7 @@ func ResolveFile(ctx context.Context, moduleFilePath string, opts ResolutionOpti
 }
 
 func resolveFileRaw(ctx context.Context, moduleFilePath string, opts ResolutionOptions) (*ResolutionList, error) {
-	moduleInfo, err := ParseModuleFile(moduleFilePath)
+	moduleInfo, err := parseModuleFile(moduleFilePath, !opts.IncludeDevDeps)
 	if err != nil {
 		return nil, fmt.Errorf("parse module file: %w", err)
 	}

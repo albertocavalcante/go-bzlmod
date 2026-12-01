@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/albertocavalcante/go-bzlmod/bazeltools"
@@ -31,20 +29,6 @@ func TestComputedCoordinatesReturnUnsupported(t *testing.T) {
 				t.Fatalf("want actionable unsupported attribute, got %v", err)
 			}
 		})
-	}
-}
-
-func TestIncludedFileIsNotSilentlyIgnored(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "MODULE.bazel"), []byte(discoveryModule("root", "1.0")+`include("//:deps.MODULE.bazel")`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "deps.MODULE.bazel"), []byte(discoveryDep("alpha", "1.0")), 0600); err != nil {
-		t.Fatal(err)
-	}
-	result, err := Resolve(context.Background(), FileSource(filepath.Join(dir, "MODULE.bazel")))
-	if result != nil || !errors.Is(err, errors.ErrUnsupported) {
-		t.Fatalf("included dependencies were not rejected explicitly: result=%v err=%v", result, err)
 	}
 }
 
