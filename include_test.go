@@ -158,6 +158,12 @@ func TestIncludeErrors(t *testing.T) {
 			kind:  ast.ErrInvalidIncludeLabel,
 			want:  `MODULE.bazel:2:1`,
 		},
+		{
+			name:  "label with a .. segment",
+			files: map[string]string{"MODULE.bazel": root + `include("//../outside:deps.MODULE.bazel")`},
+			kind:  ast.ErrInvalidIncludeLabel,
+			want:  `MODULE.bazel:2:1`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			list, err := resolveIncludeTree(t, writeTree(t, tc.files))
@@ -165,6 +171,34 @@ func TestIncludeErrors(t *testing.T) {
 				t.Fatalf("got result=%v err=%v; want %v at %s", list, err, tc.kind, tc.want)
 			}
 		})
+	}
+}
+
+func TestIncludeSymlinkCannotLeaveTheModule(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"ws/MODULE.bazel":      discoveryModule("root", "1.0") + `include("//:deps.MODULE.bazel")`,
+		"outside.MODULE.bazel": discoveryDep("alpha", "1.0"),
+	})
+	if err := os.Symlink(filepath.Join("..", "outside.MODULE.bazel"), filepath.Join(dir, "ws", "deps.MODULE.bazel")); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+	list, err := resolveIncludeTree(t, filepath.Join(dir, "ws"))
+	if list != nil || !errors.Is(err, ast.ErrIncludeUnreadable) || !strings.Contains(err.Error(), "MODULE.bazel:2:1") {
+		t.Fatalf("got result=%v err=%v; want %v at MODULE.bazel:2:1", list, err, ast.ErrIncludeUnreadable)
+	}
+}
+
+// Bazel rejects a non-dev include() in a module from a registry
+// (ModuleFileFunction.compute, Bazel 9.3.3); go-bzlmod reports it as
+// unsupported.
+func TestRegistryModuleIncludeIsUnsupported(t *testing.T) {
+	files := map[string]string{
+		"/modules/alpha/1.0/MODULE.bazel": discoveryModule("alpha", "1.0") + `include("//:deps.MODULE.bazel")`,
+	}
+	result, err := Resolve(context.Background(), ContentSource(discoveryModule("root", "1.0")+discoveryDep("alpha", "1.0")),
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)))
+	if result != nil || !errors.Is(err, errors.ErrUnsupported) || !strings.Contains(err.Error(), "alpha@1.0") {
+		t.Fatalf("got result=%v err=%v; want ErrUnsupported naming alpha@1.0", result, err)
 	}
 }
 
