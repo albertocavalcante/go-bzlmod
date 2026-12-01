@@ -129,15 +129,18 @@ type Override struct {
 	Path string `json:"path,omitempty"`
 
 	// Remote, Commit, Tag and Branch locate a git override (git_repository
-	// attributes). Empty when absent or not a string literal.
+	// attributes). Empty when absent or not a string literal. Patches,
+	// patch_cmds, patch_strip and init_submodules are not kept, so the
+	// location does not show whether the source is modified.
 	Remote string `json:"remote,omitempty"`
 	Commit string `json:"commit,omitempty"`
 	Tag    string `json:"tag,omitempty"`
 	Branch string `json:"branch,omitempty"`
 
 	// URLs and Integrity locate an archive override (http_archive url and
-	// urls attributes, url first). StripPrefix applies to git and archive
-	// overrides.
+	// urls attributes, url first; non-literal entries are skipped). Integrity
+	// is the integrity attribute, or sha256 converted to SRI form.
+	// StripPrefix applies to git and archive overrides.
 	URLs        []string `json:"urls,omitempty"`
 	Integrity   string   `json:"integrity,omitempty"`
 	StripPrefix string   `json:"strip_prefix,omitempty"`
@@ -243,7 +246,8 @@ type ModuleToResolve struct {
 
 	// DependenciesUnknown reports a git or archive override resolved with
 	// UnfetchedSourceOverrides: its MODULE.bazel was not read, so it lists no
-	// dependencies and modules that only it requires are missing.
+	// dependencies, modules that only it requires are missing, and other
+	// modules may be listed at lower versions than Bazel selects.
 	DependenciesUnknown bool `json:"dependencies_unknown,omitempty"`
 }
 
@@ -503,7 +507,8 @@ type ResolutionOptions struct {
 	// TraceRegistryFiles enables Bazel-style registry tracing.
 	// When enabled, ResolutionList.RegistryFileHashes is populated with the
 	// MODULE.bazel and source.json files touched during resolution, and
-	// ModuleToResolve.Source is hydrated for registry-backed modules.
+	// ModuleToResolve.Source is hydrated for registry-backed and overridden
+	// modules.
 	TraceRegistryFiles bool
 
 	// UnfetchedSourceOverrides resolves a used git_override or

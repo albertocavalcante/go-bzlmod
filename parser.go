@@ -9,6 +9,10 @@
 package gobzlmod
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"regexp"
@@ -252,7 +256,7 @@ func extractModuleInfo(f *build.File, registryVersion string) (*ModuleInfo, erro
 			override := Override{
 				Type:        "archive",
 				ModuleName:  buildutil.String(call, attributeModuleName),
-				Integrity:   buildutil.String(call, "integrity"),
+				Integrity:   cmp.Or(buildutil.String(call, "integrity"), sha256Integrity(buildutil.String(call, "sha256"))),
 				StripPrefix: buildutil.String(call, "strip_prefix"),
 			}
 			if url := buildutil.String(call, "url"); url != "" {
@@ -410,4 +414,14 @@ func validateDirectivePlacement(f *build.File) error {
 func parseIntegerToken(token string) (int, error) {
 	value, err := strconv.ParseInt(token, 0, 32)
 	return int(value), err
+}
+
+// sha256Integrity converts an http_archive sha256 attribute (hex) to the
+// Subresource Integrity form of its integrity attribute, or "" if invalid.
+func sha256Integrity(hexDigest string) string {
+	digest, err := hex.DecodeString(hexDigest)
+	if err != nil || len(digest) != sha256.Size {
+		return ""
+	}
+	return "sha256-" + base64.StdEncoding.EncodeToString(digest)
 }

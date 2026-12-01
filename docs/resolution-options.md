@@ -67,7 +67,7 @@ When enabled:
 - Hash values are raw SHA-256 hex digests.
 - Nil values mean the URL was probed but not found, matching Bazel's
   `registryFileHashes` semantics for fallback misses.
-- `ModuleToResolve.Source` is populated for registry-backed modules.
+- `ModuleToResolve.Source` is populated for registry-backed and overridden modules.
 - `ResolutionList.ToLockfile()` can be used to convert the traced result into a
   lockfile-compatible snapshot.
 
@@ -92,10 +92,15 @@ gobzlmod.WithUnfetchedSourceOverrides()
 ```
 
 Resolves a used `git_override` or `archive_override` without fetching its source.
-The module stays in the result with an empty version, `DependenciesUnknown` set,
-no dependencies, and a warning in `result.Warnings`. With `WithRegistryTrace`,
-its `Source` carries the override's location: remote, commit, tag, branch and
-strip prefix for git, or the first URL, integrity and strip prefix for an archive.
+The module stays in the result with an empty version, `DependenciesUnknown` set
+and no dependencies. Every such override gets a warning in `result.Warnings`, even
+when selection prunes it, because its unknown dependencies took part in selection.
+With `WithRegistryTrace`, its `Source` carries the override's location: remote,
+commit, tag, branch and strip prefix for git, or the first URL, integrity (or
+`sha256` converted to SRI form) and strip prefix for an archive. Attributes that
+are not string literals are left empty, and non-literal `urls` entries are
+skipped. Patches, `patch_cmds`, `patch_strip` and `init_submodules` are not kept,
+so `Source` does not show whether the source is modified.
 
 Bazel fetches the overridden source and reads its `MODULE.bazel`
 ([`ModuleFileFunction.getModuleFile`](https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java#L747),

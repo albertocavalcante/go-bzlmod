@@ -56,7 +56,7 @@ func WithDeprecatedWarnings(warn bool) Option {
 // When enabled, resolution records the canonical registry URLs for MODULE.bazel
 // and source.json files accessed during resolution. The resulting trace is exposed
 // on ResolutionList.RegistryFileHashes, and ModuleToResolve.Source is populated
-// for registry-backed modules.
+// for registry-backed and overridden modules.
 func WithRegistryTrace() Option {
 	return func(o *ResolutionOptions) error { o.TraceRegistryFiles = true; return nil }
 }
