@@ -37,3 +37,11 @@ func (e *UnsupportedInputError) Error() string {
 
 // Unwrap identifies unsupported static resolution inputs.
 func (e *UnsupportedInputError) Unwrap() error { return errors.ErrUnsupported }
+
+// BadModuleError reports a module file that Bazel itself rejects, in
+// Bazel's words.
+type BadModuleError struct {
+	Message string
+}
+
+func (e *BadModuleError) Error() string { return e.Message }
