@@ -275,6 +275,11 @@ type Node struct {
 }
 ```
 
+In `ResolutionList.Graph`, `RequestedVersions` holds the version each
+dependent's `MODULE.bazel` declares for the module, before selection and
+overrides, and `DevDependency` is true for a module reachable only through root
+`dev_dependency` modules. `Selection` is not filled by `Resolve`.
+
 Reference: [`graph/types.go:25-47`](../graph/types.go#L25-L47)
 
 ### SelectionInfo
