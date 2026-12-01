@@ -2,6 +2,7 @@ package graph
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -180,6 +181,99 @@ func (g *Graph) findAllPaths(current, target ModuleKey, path []ModuleKey, visite
 			g.findAllPaths(dep, target, append(path, dep), visited, result)
 		}
 	}
+}
+
+// AllPathsLimit returns at most limit simple dependency paths from one module
+// to another, shortest first and, among paths of one length, in lexical
+// order of their module keys. complete reports whether every path was
+// returned. Unlike AllPaths, its cost is bounded by the paths it returns,
+// so a chain of shared dependencies with exponentially many paths cannot
+// make it run unbounded. A limit below 1 counts as 1.
+func (g *Graph) AllPathsLimit(from, to ModuleKey, limit int) (paths [][]ModuleKey, complete bool) {
+	limit = max(limit, 1)
+	if from == to {
+		return [][]ModuleKey{{from}}, true
+	}
+	remaining := g.edgesTo(to)
+	if _, ok := remaining[from]; !ok {
+		return nil, true
+	}
+	// Iterative deepening: one depth-first pass per path length, children in
+	// key order, extending only prefixes that can still reach the target
+	// within the length.
+	for length := remaining[from]; length < len(g.Modules); length++ {
+		cut := false
+		onPath := map[ModuleKey]bool{from: true}
+		var walk func(path []ModuleKey)
+		walk = func(path []ModuleKey) {
+			for _, next := range g.sortedDependencies(path[len(path)-1]) {
+				left, reachable := remaining[next]
+				switch {
+				case !reachable || onPath[next]:
+					continue
+				case len(path)+left > length:
+					cut = true
+					continue
+				case next == to:
+					if len(path) == length { // shorter paths came from earlier passes
+						paths = append(paths, append(slices.Clone(path), next))
+					}
+				default:
+					onPath[next] = true
+					walk(append(path, next))
+					onPath[next] = false
+				}
+				if len(paths) > limit {
+					return
+				}
+			}
+		}
+		walk([]ModuleKey{from})
+		if len(paths) > limit {
+			return paths[:limit], false
+		}
+		if !cut {
+			break
+		}
+	}
+	return paths, true
+}
+
+// edgesTo returns, for every module that reaches to, the fewest edges on a
+// path to it.
+func (g *Graph) edgesTo(to ModuleKey) map[ModuleKey]int {
+	if g.Modules[to] == nil {
+		return nil
+	}
+	reverse := make(map[ModuleKey][]ModuleKey)
+	for key, node := range g.Modules {
+		for _, dep := range node.Dependencies {
+			reverse[dep] = append(reverse[dep], key)
+		}
+	}
+	dist := map[ModuleKey]int{to: 0}
+	queue := []ModuleKey{to}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, prev := range reverse[cur] {
+			if _, seen := dist[prev]; !seen {
+				dist[prev] = dist[cur] + 1
+				queue = append(queue, prev)
+			}
+		}
+	}
+	return dist
+}
+
+func (g *Graph) sortedDependencies(key ModuleKey) []ModuleKey {
+	node := g.Modules[key]
+	if node == nil {
+		return nil
+	}
+	deps := slices.Clone(node.Dependencies)
+	slices.SortFunc(deps, func(a, b ModuleKey) int { return strings.Compare(a.String(), b.String()) })
+	return deps
 }
 
 // Explain returns a detailed explanation of why a module is at its current version.
