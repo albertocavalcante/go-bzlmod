@@ -116,6 +116,9 @@ func TestUnfetchedSourceOverridesWarnInModuleOrder(t *testing.T) {
 		if !reflect.DeepEqual(result.Warnings, want) {
 			t.Fatalf("Warnings = %q, want %q", result.Warnings, want)
 		}
+		if want := []string{"alpha", "zeta"}; !reflect.DeepEqual(result.UnfetchedOverrides, want) {
+			t.Fatalf("UnfetchedOverrides = %q, want %q", result.UnfetchedOverrides, want)
+		}
 	}
 }
 
@@ -146,6 +149,9 @@ func TestUnfetchedSourceOverridePrunedStillWarns(t *testing.T) {
 	if want := []string{unfetchedWarning("alpha", "git")}; !reflect.DeepEqual(result.Warnings, want) {
 		t.Errorf("Warnings = %q, want %q", result.Warnings, want)
 	}
+	if want := []string{"alpha"}; !reflect.DeepEqual(result.UnfetchedOverrides, want) {
+		t.Errorf("UnfetchedOverrides = %q, want %q", result.UnfetchedOverrides, want)
+	}
 }
 
 func TestUnfetchedSourceOverridesLeaveLocalPathsAlone(t *testing.T) {
@@ -168,7 +174,7 @@ func TestUnfetchedSourceOverridesLeaveLocalPathsAlone(t *testing.T) {
 	if got := moduleSummary(result); !reflect.DeepEqual(got, want) {
 		t.Errorf("modules = %q\nwant %q", got, want)
 	}
-	if len(result.Warnings) != 0 {
-		t.Errorf("Warnings = %q, want none", result.Warnings)
+	if len(result.Warnings) != 0 || len(result.UnfetchedOverrides) != 0 {
+		t.Errorf("Warnings = %q, UnfetchedOverrides = %q, want none", result.Warnings, result.UnfetchedOverrides)
 	}
 }

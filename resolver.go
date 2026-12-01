@@ -683,7 +683,8 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 	// Bazel 9.3.3: https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/Selection.java#L286-L291),
 	// so a stub's unknown dependencies could have raised versions even when
 	// the stub itself was pruned: warn for every stub.
-	for _, name := range slices.Sorted(maps.Keys(r.unfetched)) {
+	resolved.UnfetchedOverrides = slices.Sorted(maps.Keys(r.unfetched))
+	for _, name := range resolved.UnfetchedOverrides {
 		resolved.Warnings = append(resolved.Warnings, fmt.Sprintf(
 			"%s: %s_override source was not fetched; its dependencies are unknown, so other modules may be listed at lower versions than Bazel selects",
 			name, r.unfetched[name]))

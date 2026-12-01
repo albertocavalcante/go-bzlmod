@@ -162,6 +162,11 @@ type ResolutionList struct {
 	// For example, yanked version warnings when YankedVersionWarn is used.
 	Warnings []string `json:"warnings,omitempty"`
 
+	// UnfetchedOverrides names, sorted, every git or archive override that
+	// UnfetchedSourceOverrides kept without reading its MODULE.bazel,
+	// including overrides that selection pruned from Modules.
+	UnfetchedOverrides []string `json:"unfetched_overrides,omitempty"`
+
 	// RegistryFileHashes records Bazel-style registry file accesses made during
 	// resolution when TraceRegistryFiles is enabled.
 	//

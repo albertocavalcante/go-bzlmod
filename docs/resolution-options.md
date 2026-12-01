@@ -93,8 +93,9 @@ gobzlmod.WithUnfetchedSourceOverrides()
 
 Resolves a used `git_override` or `archive_override` without fetching its source.
 The module stays in the result with an empty version, `DependenciesUnknown` set
-and no dependencies. Every such override gets a warning in `result.Warnings`, even
-when selection prunes it, because its unknown dependencies took part in selection.
+and no dependencies. Every such override is named in `result.UnfetchedOverrides`
+and gets a warning in `result.Warnings`, even when selection prunes it, because
+its unknown dependencies took part in selection.
 With `WithRegistryTrace`, its `Source` carries the override's location: remote,
 commit, tag, branch and strip prefix for git, or the first URL, integrity (or
 `sha256` converted to SRI form) and strip prefix for an archive. Attributes that
