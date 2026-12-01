@@ -290,8 +290,9 @@ func (r *selectionResolver) addBuiltinBazelToolsDeps(
 }
 
 // buildDepGraph fetches all transitive dependencies and builds a selection.DepGraph.
-// It also returns a moduleInfoCache mapping "name@version" to *ModuleInfo for modules
-// that declare bazel_compatibility constraints, enabling post-resolution compat checks.
+// It also returns a moduleInfoCache mapping "name@version" ("name@" for a
+// non-registry override) to the parsed *ModuleInfo of every module read, for
+// post-resolution compatibility checks and the graph's requested versions.
 func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *ModuleInfo) (*selection.DepGraph, map[string]*ModuleInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -404,6 +405,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 					if stubbed {
 						r.unfetched[dep.Name] = override.Type
 					}
+					moduleInfoCache[dep.Name+"@"] = localModule
 					if !visited[key] {
 						visited[key] = true
 						modules[key] = &selection.Module{Key: key, Deps: localDeps, NodepDeps: localNodepDeps, CompatLevel: localModule.CompatibilityLevel}
@@ -470,10 +472,9 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 				nodepDeps := buildDepSpecs(moduleInfo.NodepDependencies, false)
 
 				mu.Lock()
-				// Cache module info for post-resolution Bazel compatibility checking.
-				if len(moduleInfo.BazelCompatibility) > 0 {
-					moduleInfoCache[k.Name+"@"+k.Version] = moduleInfo
-				}
+				// Kept for the post-resolution Bazel compatibility check and the
+				// graph's requested versions.
+				moduleInfoCache[k.Name+"@"+k.Version] = moduleInfo
 				modules[k] = &selection.Module{
 					Key:         k,
 					Deps:        deps,
@@ -690,6 +691,7 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 	}
 
 	resolved.Graph = buildSelectionGraph(rootModule, sourceGraph, prodStarts, devStarts, builtinStarts, prodReachable, devReachable, builtinReachable, r.options.IncludeUnusedModules, r.options.IncludeBuiltinModules)
+	annotateSelectionGraph(resolved.Graph, rootModule, moduleInfoCache, devReachable, prodReachable)
 	moduleDepths := calculateModuleDepthsSelection(resolved.Graph)
 	for i := range resolved.Modules {
 		key := graph.ModuleKey{Name: resolved.Modules[i].Name, Version: resolved.Modules[i].Version}
@@ -912,6 +914,33 @@ func buildSelectionGraph(
 		})
 	}
 	return graph.Build(rootKey, modules)
+}
+
+// annotateSelectionGraph records, on each node of g, the version every
+// dependent's MODULE.bazel requested (before selection and overrides), and
+// whether the module is reachable only through root dev dependencies.
+func annotateSelectionGraph(g *graph.Graph, root *ModuleInfo, infos map[string]*ModuleInfo,
+	devReachable, prodReachable map[selection.ModuleKey]bool,
+) {
+	for key, node := range g.Modules {
+		node.DevDependency = !node.IsRoot && devReachable[key] && !prodReachable[key]
+		info := infos[key.Name+"@"+key.Version]
+		if node.IsRoot {
+			info = root
+		}
+		if info == nil {
+			continue
+		}
+		declared := make(map[string]string, len(info.Dependencies))
+		for _, dep := range info.Dependencies {
+			declared[dep.Name] = dep.Version
+		}
+		for _, depKey := range node.Dependencies {
+			if requested, ok := declared[depKey.Name]; ok && g.Modules[depKey] != nil {
+				g.Modules[depKey].RequestedVersions[key] = requested
+			}
+		}
+	}
 }
 
 func calculateModuleDepthsSelection(g *graph.Graph) map[graph.ModuleKey]int {
