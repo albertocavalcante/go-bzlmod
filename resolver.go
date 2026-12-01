@@ -656,8 +656,7 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 
 		isDevDep := devReachable[key] && !prodReachable[key]
 		unused := !usedKeys[key]
-		_, stubbed := r.unfetched[key.Name]
-		depsUnknown := stubbed && key.Version == ""
+		_, depsUnknown := r.unfetched[key.Name]
 
 		resolved.Modules = append(resolved.Modules, ModuleToResolve{
 			Name:           key.Name,

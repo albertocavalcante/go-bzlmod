@@ -103,7 +103,7 @@ func TestUnfetchedSourceOverrides(t *testing.T) {
 	}
 }
 
-func TestUnfetchedSourceOverridesWarnInModuleOrder(t *testing.T) {
+func TestUnfetchedSourceOverridesWarnInNameOrder(t *testing.T) {
 	root := discoveryModule("root", "1.0") + discoveryDep("zeta", "1.0") + discoveryDep("alpha", "1.0") +
 		`git_override(module_name="zeta", remote="https://example.com/zeta.git", commit="1")` +
 		"\n" + `archive_override(module_name="alpha", urls=["https://example.com/alpha.zip"])`

@@ -129,9 +129,7 @@ type Override struct {
 	Path string `json:"path,omitempty"`
 
 	// Remote, Commit, Tag and Branch locate a git override (git_repository
-	// attributes). Empty when absent or not a string literal. Patches,
-	// patch_cmds, patch_strip and init_submodules are not kept, so the
-	// location does not show whether the source is modified.
+	// attributes). Empty when absent or not a string literal.
 	Remote string `json:"remote,omitempty"`
 	Commit string `json:"commit,omitempty"`
 	Tag    string `json:"tag,omitempty"`
@@ -140,7 +138,9 @@ type Override struct {
 	// URLs and Integrity locate an archive override (http_archive url and
 	// urls attributes, url first; non-literal entries are skipped). Integrity
 	// is the integrity attribute, or sha256 converted to SRI form.
-	// StripPrefix applies to git and archive overrides.
+	// StripPrefix applies to git and archive overrides. Neither kind keeps
+	// patches, patch_cmds or patch_strip, nor git's init_submodules, so these
+	// fields do not show whether the source is modified.
 	URLs        []string `json:"urls,omitempty"`
 	Integrity   string   `json:"integrity,omitempty"`
 	StripPrefix string   `json:"strip_prefix,omitempty"`
