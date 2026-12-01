@@ -227,8 +227,16 @@ func parseLocalPathOverrideModule(path string) (*ModuleInfo, error) {
 }
 
 // loadSourceOverride keeps source acquisition at an explicit I/O boundary.
-func loadSourceOverride(override Override) (*ModuleInfo, error) {
+// Bazel fetches every non-registry override and reads its MODULE.bazel
+// (ModuleFileFunction.getModuleFile, Bazel 9.3.3:
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java#L747).
+// Only local paths are read here; with unfetched, a git or archive override
+// stands in as a module without dependencies.
+func loadSourceOverride(override Override, unfetched bool) (*ModuleInfo, error) {
 	if override.Type != overrideTypeLocalPath {
+		if unfetched {
+			return &ModuleInfo{}, nil
+		}
 		return nil, &UnsupportedInputError{Directive: override.Type + "_override"}
 	}
 	if override.Path == "" {
@@ -377,7 +385,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 			if override, ok := overrideMap[dep.Name]; ok {
 				switch override.Type {
 				case overrideTypeGit, overrideTypeLocalPath, overrideTypeArchive:
-					localModule, err := loadSourceOverride(override)
+					localModule, err := loadSourceOverride(override, r.options.UnfetchedSourceOverrides)
 					if err != nil {
 						cancel()
 						wg.Wait()
@@ -520,6 +528,12 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 	}, moduleInfoCache, nil
 }
 
+// isUnfetchedOverride reports an override that resolution keeps without
+// reading its MODULE.bazel.
+func isUnfetchedOverride(override Override, opts ResolutionOptions) bool {
+	return opts.UnfetchedSourceOverrides && (override.Type == overrideTypeGit || override.Type == overrideTypeArchive)
+}
+
 // convertOverrides converts gobzlmod.Override to selection.Override.
 func convertOverrides(overrides []Override) map[string]selection.Override {
 	result := make(map[string]selection.Override)
@@ -639,6 +653,8 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 
 		isDevDep := devReachable[key] && !prodReachable[key]
 		unused := !usedKeys[key]
+		override, overridden := overridesByModule[key.Name]
+		depsUnknown := overridden && key.Version == "" && isUnfetchedOverride(override, r.options)
 
 		resolved.Modules = append(resolved.Modules, ModuleToResolve{
 			Name:           key.Name,
@@ -649,6 +665,8 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 			DependencyKeys: dependencyKeys,
 			RequiredBy:     requiredBy,
 			Unused:         unused,
+
+			DependenciesUnknown: depsUnknown,
 		})
 	}
 
@@ -658,6 +676,12 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 		}
 		return cmp.Compare(a.Version, b.Version)
 	})
+	for _, m := range resolved.Modules {
+		if m.DependenciesUnknown {
+			resolved.Warnings = append(resolved.Warnings, fmt.Sprintf(
+				"%s: %s_override source was not fetched; its dependencies are unknown", m.Name, overridesByModule[m.Name].Type))
+		}
+	}
 
 	resolved.Graph = buildSelectionGraph(rootModule, sourceGraph, prodStarts, devStarts, builtinStarts, prodReachable, devReachable, builtinReachable, r.options.IncludeUnusedModules, r.options.IncludeBuiltinModules)
 	moduleDepths := calculateModuleDepthsSelection(resolved.Graph)

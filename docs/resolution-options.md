@@ -85,6 +85,26 @@ Include root-module `dev_dependency = True` modules in resolution. By default, d
 
 Reference: [`types.go`](../types.go)
 
+### WithUnfetchedSourceOverrides
+
+```go
+gobzlmod.WithUnfetchedSourceOverrides()
+```
+
+Resolves a used `git_override` or `archive_override` without fetching its source.
+The module stays in the result with an empty version, `DependenciesUnknown` set,
+no dependencies, and a warning in `result.Warnings`. With `WithRegistryTrace`,
+its `Source` carries the override's location: remote, commit, tag, branch and
+strip prefix for git, or the first URL, integrity and strip prefix for an archive.
+
+Bazel fetches the overridden source and reads its `MODULE.bazel`
+([`ModuleFileFunction.getModuleFile`](https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java#L747),
+Bazel 9.3.3). Without that file, the result can miss modules that only the
+override requires and can select lower versions than Bazel. Without this option,
+such an override returns `errors.ErrUnsupported`.
+
+Reference: [`types.go`](../types.go)
+
 ### WithDirectDepsMode
 
 ```go

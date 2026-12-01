@@ -127,6 +127,20 @@ type Override struct {
 
 	// Path is the local filesystem path for local_path overrides.
 	Path string `json:"path,omitempty"`
+
+	// Remote, Commit, Tag and Branch locate a git override (git_repository
+	// attributes). Empty when absent or not a string literal.
+	Remote string `json:"remote,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Tag    string `json:"tag,omitempty"`
+	Branch string `json:"branch,omitempty"`
+
+	// URLs and Integrity locate an archive override (http_archive url and
+	// urls attributes, url first). StripPrefix applies to git and archive
+	// overrides.
+	URLs        []string `json:"urls,omitempty"`
+	Integrity   string   `json:"integrity,omitempty"`
+	StripPrefix string   `json:"strip_prefix,omitempty"`
 }
 
 // ResolutionList contains the final resolved dependency set after MVS.
@@ -226,6 +240,11 @@ type ModuleToResolve struct {
 	// It is populated when TraceRegistryFiles is enabled.
 	// It can describe archive, git_repository, or local_path sources.
 	Source *SourceInfo `json:"source,omitempty"`
+
+	// DependenciesUnknown reports a git or archive override resolved with
+	// UnfetchedSourceOverrides: its MODULE.bazel was not read, so it lists no
+	// dependencies and modules that only it requires are missing.
+	DependenciesUnknown bool `json:"dependencies_unknown,omitempty"`
 }
 
 // SourceInfo describes how to fetch a module's source code.
@@ -258,6 +277,9 @@ type SourceInfo struct {
 
 	// Tag is the Git tag to checkout (alternative to Commit).
 	Tag string `json:"tag,omitempty"`
+
+	// Branch is the Git branch to checkout (git_override only).
+	Branch string `json:"branch,omitempty"`
 
 	// --- Local path fields ---
 
@@ -483,6 +505,13 @@ type ResolutionOptions struct {
 	// MODULE.bazel and source.json files touched during resolution, and
 	// ModuleToResolve.Source is hydrated for registry-backed modules.
 	TraceRegistryFiles bool
+
+	// UnfetchedSourceOverrides resolves a used git_override or
+	// archive_override without fetching it: the module is kept with an empty
+	// version, DependenciesUnknown set and a warning. Bazel fetches the source
+	// and reads its MODULE.bazel, so the result can miss modules and select
+	// lower versions. Default false: such overrides return errors.ErrUnsupported.
+	UnfetchedSourceOverrides bool
 
 	// DirectDepsMode controls validation of direct dependency versions.
 	// When enabled, checks if declared versions match resolved versions.

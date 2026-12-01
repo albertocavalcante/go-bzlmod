@@ -61,6 +61,12 @@ func WithRegistryTrace() Option {
 	return func(o *ResolutionOptions) error { o.TraceRegistryFiles = true; return nil }
 }
 
+// WithUnfetchedSourceOverrides resolves used git_override and archive_override
+// modules without fetching them; see ResolutionOptions.UnfetchedSourceOverrides.
+func WithUnfetchedSourceOverrides() Option {
+	return func(o *ResolutionOptions) error { o.UnfetchedSourceOverrides = true; return nil }
+}
+
 // WithDirectDepsMode sets how direct dependency versions are validated.
 func WithDirectDepsMode(mode DirectDepsCheckMode) Option {
 	return func(o *ResolutionOptions) error { o.DirectDepsMode = mode; return nil }
