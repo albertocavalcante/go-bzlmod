@@ -2,6 +2,7 @@ package gobzlmod
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -43,6 +44,11 @@ type localRegistry struct {
 	rootPath      string
 	cache         sync.Map // map[string]*ModuleInfo keyed by "name@version"
 	metadataCache sync.Map // map[string]*registry.Metadata keyed by module name
+
+	// url is the registry URL as configured, without a trailing slash; the
+	// trace keys files by it, as Bazel's IndexRegistry.constructUrl does.
+	url   string
+	trace *registryFileTrace
 }
 
 // newLocalRegistry creates a registry client for a local directory.
@@ -130,9 +136,11 @@ func (r *localRegistry) GetModuleFile(ctx context.Context, moduleName, version s
 	}
 
 	modulePath := filepath.Join(r.rootPath, "modules", moduleName, version, "MODULE.bazel")
+	traceURL := r.traceURL(moduleName, version, "MODULE.bazel")
 	data, err := readLocalRegistryFile(r.rootPath, modulePath) // #nosec G304 -- path is constructed from registry root, not user input
 	if err != nil {
 		if os.IsNotExist(err) {
+			r.trace.recordMissing(traceURL)
 			return nil, &RegistryError{
 				StatusCode: 404,
 				ModuleName: moduleName,
@@ -149,6 +157,7 @@ func (r *localRegistry) GetModuleFile(ctx context.Context, moduleName, version s
 	}
 
 	r.cache.Store(cacheKey, moduleInfo)
+	r.trace.record(traceURL, data)
 	return moduleInfo, nil
 }
 
@@ -170,9 +179,11 @@ func (r *localRegistry) GetModuleSource(ctx context.Context, moduleName, version
 	}
 
 	sourcePath := filepath.Join(r.rootPath, "modules", moduleName, version, "source.json")
+	traceURL := r.traceURL(moduleName, version, "source.json")
 	data, err := readLocalRegistryFile(r.rootPath, sourcePath) // #nosec G304 -- path is constructed from registry root, not user input
 	if err != nil {
 		if os.IsNotExist(err) {
+			r.trace.recordMissing(traceURL)
 			return nil, &RegistryError{
 				StatusCode: 404,
 				ModuleName: moduleName,
@@ -189,7 +200,23 @@ func (r *localRegistry) GetModuleSource(ctx context.Context, moduleName, version
 	}
 
 	r.cache.Store(cacheKey, &source)
+	r.trace.record(traceURL, data)
 	return &source, nil
+}
+
+// traceURL is the URL the trace keys a registry file by: the configured
+// registry URL, or BaseURL for a registry made from a path, followed by
+// "modules" and parts.
+func (r *localRegistry) traceURL(parts ...string) string {
+	return cmp.Or(r.url, r.BaseURL()) + "/modules/" + strings.Join(parts, "/")
+}
+
+func (r *localRegistry) registryFileHashesSnapshot() map[string]*string {
+	return r.trace.snapshot()
+}
+
+func (r *localRegistry) registryFileTrace() *registryFileTrace {
+	return r.trace
 }
 
 // GetModuleMetadata reads metadata.json from the local registry.
@@ -277,8 +304,12 @@ func createRegistryClientWithAllOptionsAndTrace(raw string, client *http.Client,
 		if _, err := os.Stat(path); logger != nil && os.IsNotExist(err) {
 			logger.Debug("local registry directory does not exist; every lookup in it is not found", "path", path)
 		}
-		// Local registries don't use external cache (they're already local)
-		return newLocalRegistry(path)
+		// Local registries don't use external cache (they're already local).
+		// Bazel records their files' hashes too, but keeps them out of the
+		// lockfile (see ToLockfile).
+		local := newLocalRegistry(path)
+		local.url, local.trace = strings.TrimSuffix(raw, "/"), trace
+		return local
 	}
 	return newRegistryClientWithAllOptionsAndTrace(raw, client, cache, timeout, logger, trace)
 }
