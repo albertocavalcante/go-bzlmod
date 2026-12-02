@@ -197,7 +197,7 @@ func (c *Client) ClearCache() {
 func (c *Client) fetch(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return nil, err
+		return nil, urltext.RedactError(err)
 	}
 
 	resp, err := c.client.Do(req)

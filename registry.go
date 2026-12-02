@@ -133,7 +133,7 @@ func (r *registryClient) loadRegistryConfig(ctx context.Context) {
 	r.configOnce.Do(func() {
 		url := fmt.Sprintf("%s/bazel_registry.json", r.baseURL)
 		logger := r.log()
-		logger.Debug("fetching registry configuration", "url", url)
+		logger.Debug("fetching registry configuration", "url", urltext.Display(url))
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 		if err != nil {
@@ -143,7 +143,7 @@ func (r *registryClient) loadRegistryConfig(ctx context.Context) {
 		resp, err := r.client.Do(req)
 		if err != nil {
 			// Not an error - registry config is optional
-			logger.Debug("registry config not available", "error", err)
+			logger.Debug("registry config not available", "error", urltext.RedactError(err))
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
@@ -182,7 +182,7 @@ func (r *registryClient) fetchRegistryFile(ctx context.Context, path, moduleName
 	url := fmt.Sprintf("%s/%s", r.baseURL, path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return nil, err
+		return nil, urltext.RedactError(err)
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
@@ -362,7 +362,11 @@ func registryWithAllOptionsAndTrace(httpClient *http.Client, cache ModuleCache, 
 	chain, err := newRegistryChainWithAllOptionsAndTrace(urls, httpClient, cache, timeout, logger, trace)
 	if err != nil {
 		// Fall back to treating URLs as remote registries without chain validation
-		log.Warn("failed to create registry chain, using first URL only", "error", err, "urls", urls)
+		shown := make([]string, len(urls))
+		for i, u := range urls {
+			shown[i] = urltext.Display(u)
+		}
+		log.Warn("failed to create registry chain, using first URL only", "error", err, "urls", shown)
 		return newRegistryClientWithAllOptionsAndTrace(urls[0], httpClient, cache, timeout, logger, trace)
 	}
 	return chain

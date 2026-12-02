@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+
+	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
 )
 
 // MergeStrategy defines how to handle conflicts when merging lockfiles.
@@ -83,7 +85,7 @@ func (l *Lockfile) mergeRegistryHashes(other *Lockfile, opts MergeOptions) error
 		case MergePreferNew:
 			l.RegistryFileHashes[url] = cloneStringPointer(newHash)
 		case MergeErrorOnConflict:
-			return fmt.Errorf("hash conflict for %s: existing=%s, new=%s", url, registryHashString(existing), registryHashString(newHash))
+			return fmt.Errorf("hash conflict for %s: existing=%s, new=%s", urltext.Display(url), registryHashString(existing), registryHashString(newHash))
 		}
 	}
 	return nil
