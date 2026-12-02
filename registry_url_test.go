@@ -129,14 +129,20 @@ func TestFileRegistryURLHosts(t *testing.T) {
 		windows, unix      string // refusal reasons, empty when accepted
 		windowsPath, uPath string
 	}{
-		{raw: "file://localhost/opt/reg", windowsPath: `\\opt\\reg`, uPath: "/opt/reg"},
-		{raw: "file://server/share/reg", unix: `names host "server",` + notWindows, windowsPath: `\\\\server\\share\\reg`},
+		{raw: "file://localhost/opt/reg", windowsPath: `\opt\reg`, uPath: "/opt/reg"},
+		{raw: "file://server/share/reg", unix: `names host "server",` + notWindows, windowsPath: `\\server\share\reg`},
 		{raw: "file://server/", windows: `names UNC host "server" without a share; write file://server/share/dir`, unix: `names host "server",` + notWindows},
 		{raw: "file://C:/reg", windows: `names host "C", which looks like a drive letter; write file:///C:/path for a drive, or file://server/share/dir for a share`,
 			unix: `names host "C",` + notWindows},
 		{raw: "file://localhost", windows: "must name an absolute path, as file:///foo/bar or file:///c:/foo/bar on Windows",
 			unix: "must name an absolute path, as file:///foo/bar or file:///c:/foo/bar on Windows"},
-		{raw: "file:///opt/my%20reg", windowsPath: `\\opt\\my reg`, uPath: "/opt/my reg"},
+		{raw: "file:///opt/my%20reg", windowsPath: `\opt\my reg`, uPath: "/opt/my reg"},
+		{raw: "file:///tmp/a%00b", windows: "is not a valid URL", unix: "is not a valid URL"},
+		{raw: "file://localhost:80/opt/reg", windows: "names a port, which a file URL cannot have; write file:///foo/bar",
+			unix: "names a port, which a file URL cannot have; write file:///foo/bar"},
+		{raw: "file://LOCALHOST/opt/reg", windowsPath: `\opt\reg`, uPath: "/opt/reg"},
+		// Only an ASCII letter looks like a drive.
+		{raw: "file://~/reg", unix: `names host "~",` + notWindows},
 	} {
 		for _, platform := range []struct {
 			windows bool
@@ -160,6 +166,10 @@ func TestFileRegistryURLHosts(t *testing.T) {
 				t.Errorf("fileURLPathOn(%q, unix) = %q, want %q", tc.raw, got, tc.uPath)
 			}
 		}
+	}
+	// A UNC root is shown with two slashes, as it is written.
+	if got := pathToFileURL(`\\server\share\reg`); got != "file://server/share/reg" {
+		t.Errorf("pathToFileURL(UNC) = %q", got)
 	}
 	// The UNC conversion itself does not depend on the OS.
 	if got := fileURLPathOn("file://server/share/a/../reg", true); got != `\\server\share\reg` {

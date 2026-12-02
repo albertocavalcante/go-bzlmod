@@ -56,7 +56,7 @@ func newLocalRegistry(rootPath string) *localRegistry {
 }
 
 // fileURLPath extracts the path from a file:// URL, percent-decoded as
-// java.net.URI.getPath decodes it in Bazel, so file:///tmp/my%20registry is
+// Bazel's file URL reads decode it, so file:///tmp/my%20registry is
 // "/tmp/my registry". localhost is this machine, and on Windows another host
 // is a UNC share.
 //
@@ -232,6 +232,11 @@ func (r *localRegistry) GetModuleMetadata(ctx context.Context, moduleName string
 // pathToFileURL converts a native file path to a file:// URL.
 // Uses forward slashes and handles Windows drive letters correctly.
 func pathToFileURL(path string) string {
+	// A UNC path \\server\share\dir, made only on Windows, is
+	// file://server/share/dir.
+	if unc, ok := strings.CutPrefix(path, `\\`); ok {
+		return "file://" + strings.ReplaceAll(unc, `\`, "/")
+	}
 	// Convert to forward slashes for URL
 	urlPath := filepath.ToSlash(path)
 

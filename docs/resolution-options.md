@@ -38,15 +38,16 @@ Supported URL schemes:
 - `file://` — Local filesystem registry, as `file:///abs/path` (`file:///c:/path` on Windows). The
   path is percent-decoded (`%20` is a space). `file://localhost/abs/path` is the same as
   `file:///abs/path`, and on Windows `file://server/share/dir` is the UNC share
-  `\\server\share\dir`, as `java.net.URI` reads it in Bazel. A directory that does not exist is
+  `\\server\share\dir`, as Bazel reads registry files through `java.net.URL`'s file handler. A directory that does not exist is
   an empty registry: every module is not found and the next registry is tried, as in Bazel.
 
 A registry URL is refused before any request with a `RegistryURLError` when it is not a valid
 URL, has no scheme, has a scheme other than exactly `http`, `https` or `file`, or is an opaque
 `file:foo`, as Bazel's `RegistryFactoryImpl` refuses them. go-bzlmod is stricter for a `file://`
-URL with an empty path, a UNC host without a share, or a host other than `localhost` outside
-Windows, which name no directory there, and for a query or fragment: requests append their paths
-to the registry URL, as in Bazel, so a query or fragment would hold the path.
+URL with an empty path, a UNC host without a share, a host other than `localhost` outside Windows,
+a port, or a NUL in the decoded path, which name no directory, and for a query or fragment:
+requests append their paths to the registry URL, as in Bazel, so a query or fragment would hold the
+path. `localhost` matches in any case.
 
 Default: BCR followed by the GitHub BCR mirror, with initial fallback only on 404.
 
