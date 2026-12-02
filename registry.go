@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
 	"github.com/albertocavalcante/go-bzlmod/registry"
 )
 
@@ -41,7 +42,9 @@ const (
 	defaultRequestTimeout      = 15 * time.Second
 )
 
-// RegistryError provides status details for registry HTTP failures.
+// RegistryError provides status details for registry HTTP failures. URL is
+// the request URL as sent, credentials included; Error shows it without
+// them.
 type RegistryError struct {
 	StatusCode int
 	ModuleName string
@@ -55,7 +58,7 @@ func (e *RegistryError) Error() string {
 		return fmt.Sprintf("registry returned status %d for module %s@%s", e.StatusCode, e.ModuleName, e.Version)
 	}
 	if e.URL != "" {
-		return fmt.Sprintf("registry returned status %d for %s", e.StatusCode, e.URL)
+		return fmt.Sprintf("registry returned status %d for %s", e.StatusCode, urltext.Display(e.URL))
 	}
 	return fmt.Sprintf("registry returned status %d", e.StatusCode)
 }
@@ -130,7 +133,7 @@ func (r *registryClient) loadRegistryConfig(ctx context.Context) {
 	r.configOnce.Do(func() {
 		url := fmt.Sprintf("%s/bazel_registry.json", r.baseURL)
 		logger := r.log()
-		logger.Debug("fetching registry configuration", "url", url)
+		logger.Debug("fetching registry configuration", "url", urltext.Display(url))
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 		if err != nil {
@@ -140,7 +143,7 @@ func (r *registryClient) loadRegistryConfig(ctx context.Context) {
 		resp, err := r.client.Do(req)
 		if err != nil {
 			// Not an error - registry config is optional
-			logger.Debug("registry config not available", "error", err)
+			logger.Debug("registry config not available", "error", urltext.RedactError(err))
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
@@ -179,11 +182,12 @@ func (r *registryClient) fetchRegistryFile(ctx context.Context, path, moduleName
 	url := fmt.Sprintf("%s/%s", r.baseURL, path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
-		return nil, err
+		return nil, urltext.RedactError(err)
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s@%s from %s: %w", moduleName, version, url, err)
+		// The caller names the module; the request error names the URL.
+		return nil, urltext.RedactError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -192,7 +196,7 @@ func (r *registryClient) fetchRegistryFile(ctx context.Context, path, moduleName
 	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read %s@%s response from %s: %w", moduleName, version, url, err)
+		return nil, fmt.Errorf("read %s: %w", urltext.Display(url), err)
 	}
 	return data, nil
 }
@@ -358,7 +362,11 @@ func registryWithAllOptionsAndTrace(httpClient *http.Client, cache ModuleCache, 
 	chain, err := newRegistryChainWithAllOptionsAndTrace(urls, httpClient, cache, timeout, logger, trace)
 	if err != nil {
 		// Fall back to treating URLs as remote registries without chain validation
-		log.Warn("failed to create registry chain, using first URL only", "error", err, "urls", urls)
+		shown := make([]string, len(urls))
+		for i, u := range urls {
+			shown[i] = urltext.Display(u)
+		}
+		log.Warn("failed to create registry chain, using first URL only", "error", err, "urls", shown)
 		return newRegistryClientWithAllOptionsAndTrace(urls[0], httpClient, cache, timeout, logger, trace)
 	}
 	return chain
