@@ -85,7 +85,7 @@ func (v *vendorRegistry) GetModuleSource(ctx context.Context, moduleName, versio
 
 	// If source.json doesn't exist, synthesize a local_path source
 	if isNotFound(err) {
-		modulePath := filepath.Join(v.local.rootPath, "modules", moduleName, version)
+		modulePath := filepath.Join(v.local.rootPath, "modules", moduleName, registry.NormalizeVersion(version))
 		return &registry.Source{
 			Type: overrideTypeLocalPath,
 			Path: modulePath,
@@ -125,6 +125,12 @@ func (v *vendorRegistry) synthesizeMetadata(moduleName string) (*registry.Metada
 		}
 		// Skip non-version files like metadata.json
 		versionDir := entry.Name()
+		// Bazel reads only the normalized directory (see registry.NormalizeVersion),
+		// so a directory named with build metadata is not a version a read can
+		// reach: listing it would advertise one that GetModuleFile cannot serve.
+		if registry.NormalizeVersion(versionDir) != versionDir {
+			continue
+		}
 		moduleBazelPath := filepath.Join(moduleDir, versionDir, "MODULE.bazel")
 		if _, err := os.Stat(moduleBazelPath); err == nil {
 			versions = append(versions, versionDir)
@@ -153,7 +159,7 @@ func (v *vendorRegistry) HasModule(moduleName string) bool {
 
 // HasVersion checks if a specific version of a module exists in the vendor directory.
 func (v *vendorRegistry) HasVersion(moduleName, version string) bool {
-	modulePath := filepath.Join(v.local.rootPath, "modules", moduleName, version, "MODULE.bazel")
+	modulePath := filepath.Join(v.local.rootPath, "modules", moduleName, registry.NormalizeVersion(version), "MODULE.bazel")
 	_, err := os.Stat(modulePath)
 	return err == nil
 }

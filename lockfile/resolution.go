@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
+
+	"github.com/albertocavalcante/go-bzlmod/registry"
 )
 
 // ModuleResolution represents a resolved module for lockfile generation.
@@ -80,7 +82,7 @@ func buildModuleFileURL(registryURL, moduleName, version string) string {
 		registryURL = registryURL[:len(registryURL)-1]
 	}
 
-	return registryURL + "/modules/" + moduleName + "/" + version + "/MODULE.bazel"
+	return registryURL + "/modules/" + moduleName + "/" + registry.NormalizeVersion(version) + "/MODULE.bazel"
 }
 
 // computeSHA256 computes the SHA256 hash of data and returns it as a hex string.
