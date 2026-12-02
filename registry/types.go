@@ -177,6 +177,10 @@ func (m *Metadata) LatestVersion() string {
 //
 // Bazel keys yanked versions by normalized Version, so "1.1.0" is yanked when
 // the metadata lists "1.1.0+abc" and the other way round.
+//
+// Bazel's getYankedVersions throws when two keys have the same normalized form
+// (ImmutableMap buildOrThrow), so it errors where this lookup chooses
+// determinism: an exact key wins, then the smallest matching key.
 func (m *Metadata) IsYanked(version string) bool {
 	_, ok := m.yank(version)
 	return ok

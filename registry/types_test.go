@@ -327,3 +327,27 @@ func TestMetadata_YankedIgnoresBuildMetadata(t *testing.T) {
 		t.Error("1.0.0 reported as yanked")
 	}
 }
+
+// Bazel errors on yanked keys that normalize alike; here an exact key wins and
+// otherwise the smallest matching key does, whatever the map order.
+func TestMetadata_YankedCollidingKeysAreDeterministic(t *testing.T) {
+	m := &Metadata{YankedVersions: map[string]string{
+		"1.0+a": "reason a",
+		"1.0+b": "reason b",
+		"1.0":   "reason plain",
+	}}
+	for version, want := range map[string]string{
+		"1.0":   "reason plain",
+		"1.0+a": "reason a",
+		"1.0+c": "reason plain",
+	} {
+		for range 20 {
+			if !m.IsYanked(version) {
+				t.Fatalf("IsYanked(%q) = false", version)
+			}
+			if got := m.YankReason(version); got != want {
+				t.Fatalf("YankReason(%q) = %q, want %q", version, got, want)
+			}
+		}
+	}
+}
