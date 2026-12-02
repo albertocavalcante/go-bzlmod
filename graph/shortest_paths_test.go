@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -81,5 +82,26 @@ func TestGraph_ShortestPathsStopsEarly(t *testing.T) {
 	}
 	if got := pathStrings(paths)[2]; !strings.HasSuffix(got, "j28@1.0 r28@1.0 j29@1.0 l29@1.0 j30@1.0") {
 		t.Errorf("third path = %s; want the lexical third, ending r28 then l29", got)
+	}
+}
+
+// compareKeys stays a total order with a version Bazel cannot parse: it comes
+// after the parseable ones, so every input order sorts the same way.
+func TestCompareKeysIsTotal(t *testing.T) {
+	keys := []ModuleKey{{Name: "x", Version: "1.10"}, {Name: "x", Version: "1.5!"}, {Name: "x", Version: "1.9"}}
+	want := []ModuleKey{keys[2], keys[0], keys[1]}
+	for _, perm := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		got := []ModuleKey{keys[perm[0]], keys[perm[1]], keys[perm[2]]}
+		slices.SortFunc(got, compareKeys)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("sorting %v gave %v; want %v", perm, got, want)
+		}
+	}
+	for _, a := range keys {
+		for _, b := range keys {
+			if compareKeys(a, b) != -compareKeys(b, a) {
+				t.Errorf("compareKeys(%s, %s) = %d but compareKeys(%s, %s) = %d", a, b, compareKeys(a, b), b, a, compareKeys(b, a))
+			}
+		}
 	}
 }

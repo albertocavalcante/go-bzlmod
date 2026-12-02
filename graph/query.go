@@ -297,9 +297,24 @@ func (g *Graph) ShortestPaths(from, to ModuleKey, limit int) (paths [][]ModuleKe
 
 // compareKeys is the order of modules within paths: by name, then by Bazel's
 // version order, so x@1.9 comes before x@1.10, then by the literal version
-// for versions Bazel compares equal.
+// for versions Bazel compares equal. A version Bazel cannot parse comes after
+// every one it can, and such versions compare as strings, so the order stays
+// total; version.Compare alone would mix the two orders.
 func compareKeys(a, b ModuleKey) int {
-	return cmp.Or(strings.Compare(a.Name, b.Name), version.Compare(a.Version, b.Version), strings.Compare(a.Version, b.Version))
+	if c := strings.Compare(a.Name, b.Name); c != 0 {
+		return c
+	}
+	_, errA := version.Parse(a.Version)
+	_, errB := version.Parse(b.Version)
+	switch {
+	case errA == nil && errB == nil:
+		return cmp.Or(version.Compare(a.Version, b.Version), strings.Compare(a.Version, b.Version))
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	}
+	return strings.Compare(a.Version, b.Version)
 }
 
 // firstPath returns the shortest path from from to to, lexically smallest

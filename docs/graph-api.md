@@ -77,7 +77,8 @@ paths, complete = g.ShortestPaths(from, to, 100)
 Both bounded queries order paths of one length lexically by their modules:
 by name, then by Bazel's version order, so `x@1.9` comes before `x@1.10`,
 then by the literal version for versions Bazel compares equal (`1.0+a` and
-`1.0+b`). A limit keeps the first paths in that order.
+`1.0+b`). A version Bazel cannot parse comes after every parseable one, and
+such versions compare as strings. A limit keeps the first paths in that order.
 
 `AllPathsLimit` finds each path with a bounded number of breadth-first searches
 (Yen's k-shortest-paths algorithm), so prefer it for user-facing queries: a
