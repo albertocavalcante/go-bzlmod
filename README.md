@@ -97,7 +97,9 @@ order; selection honors context cancellation.
 The extractor accepts unrelated extension declarations, so successful parsing is not proof that
 Bazel would accept or evaluate the complete file. Unsupported static selecting inputs expose
 `UnsupportedInputError`; use `errors.Is(err, errors.ErrUnsupported)` to classify them.
-Patches and source-rule evaluation are not performed.
+Patches and source-rule evaluation are not performed. Error messages show registry URLs without
+their userinfo, query or fragment, which can hold credentials or tokens; `RegistryError.URL`
+keeps the URL as requested.
 
 ## Configure registries and policy
 

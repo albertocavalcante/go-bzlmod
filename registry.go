@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
 	"github.com/albertocavalcante/go-bzlmod/registry"
 )
 
@@ -41,7 +42,9 @@ const (
 	defaultRequestTimeout      = 15 * time.Second
 )
 
-// RegistryError provides status details for registry HTTP failures.
+// RegistryError provides status details for registry HTTP failures. URL is
+// the request URL as sent, credentials included; Error shows it without
+// them.
 type RegistryError struct {
 	StatusCode int
 	ModuleName string
@@ -55,7 +58,7 @@ func (e *RegistryError) Error() string {
 		return fmt.Sprintf("registry returned status %d for module %s@%s", e.StatusCode, e.ModuleName, e.Version)
 	}
 	if e.URL != "" {
-		return fmt.Sprintf("registry returned status %d for %s", e.StatusCode, e.URL)
+		return fmt.Sprintf("registry returned status %d for %s", e.StatusCode, urltext.Display(e.URL))
 	}
 	return fmt.Sprintf("registry returned status %d", e.StatusCode)
 }
@@ -183,7 +186,8 @@ func (r *registryClient) fetchRegistryFile(ctx context.Context, path, moduleName
 	}
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s@%s from %s: %w", moduleName, version, url, err)
+		// The caller names the module; the request error names the URL.
+		return nil, urltext.RedactError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -192,7 +196,7 @@ func (r *registryClient) fetchRegistryFile(ctx context.Context, path, moduleName
 	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read %s@%s response from %s: %w", moduleName, version, url, err)
+		return nil, fmt.Errorf("read %s: %w", urltext.Display(url), err)
 	}
 	return data, nil
 }

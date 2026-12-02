@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
 	"github.com/albertocavalcante/go-bzlmod/registry"
 )
 
@@ -160,7 +161,7 @@ func lookupRegistry[T any](ctx context.Context, rc *registryChain, name, version
 		if !isNotFound(err) {
 			return zero, err
 		}
-		failures = append(failures, fmt.Errorf("%s: %w", client.BaseURL(), err))
+		failures = append(failures, fmt.Errorf("%s: %w", urltext.Display(client.BaseURL()), err))
 	}
 	return zero, fmt.Errorf("module %s not found in any registry: %w", name, errors.Join(failures...))
 }

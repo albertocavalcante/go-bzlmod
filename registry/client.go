@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
 )
 
 // Client configuration defaults.
@@ -200,12 +202,12 @@ func (c *Client) fetch(ctx context.Context, url string) ([]byte, error) {
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, urltext.RedactError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, url)
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, urltext.Display(url))
 	}
 
 	return io.ReadAll(resp.Body)
