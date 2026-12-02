@@ -92,17 +92,7 @@ func newRegistryChainWithAllOptionsAndTrace(registryURLs []string, httpClient *h
 
 	clients := make([]Registry, 0, len(registryURLs))
 	for _, url := range registryURLs {
-		client, err := createRegistryClientWithAllOptionsAndTrace(url, httpClient, cache, timeout, logger, trace)
-		if err != nil {
-			// Log error but continue with other registries
-			// In production, consider adding a warning mechanism
-			continue
-		}
-		clients = append(clients, client)
-	}
-
-	if len(clients) == 0 {
-		return nil, fmt.Errorf("no valid registries could be created from %d URLs", len(registryURLs))
+		clients = append(clients, createRegistryClientWithAllOptionsAndTrace(url, httpClient, cache, timeout, logger, trace))
 	}
 
 	return &registryChain{

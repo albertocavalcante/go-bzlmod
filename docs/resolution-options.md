@@ -35,7 +35,8 @@ Supported URL schemes:
 
 - `https://` — Remote registry
 - `http://` — Remote (not recommended for production)
-- `file://` — Local filesystem registry
+- `file://` — Local filesystem registry. A directory that does not exist is an empty registry:
+  every module is not found and the next registry is tried, as in Bazel.
 
 Default: BCR followed by the GitHub BCR mirror, with initial fallback only on 404.
 

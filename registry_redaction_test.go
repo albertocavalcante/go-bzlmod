@@ -84,7 +84,7 @@ func TestRegistryErrorShowsURLWithoutCredentials(t *testing.T) {
 	}
 }
 
-// Debug and warning logs show registry URLs and request errors the same way.
+// Debug logs show registry URLs and request errors the same way.
 func TestRegistryLogsHideCredentials(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -95,8 +95,6 @@ func TestRegistryLogsHideCredentials(t *testing.T) {
 
 	_, _ = Resolve(context.Background(), root, WithRegistries("http://user:secret@registry.test/base?token=abc"),
 		WithHTTPClient(failing), WithRegistryTrace(), WithLogger(logger))
-	_, _ = Resolve(context.Background(), root, WithRegistries("file://user:secret@/missing1", "file://user:secret@/missing2"),
-		WithHTTPClient(failing), WithLogger(logger))
 
 	for _, secret := range []string{"user", "secret", "token"} {
 		if strings.Contains(logs.String(), secret) {
@@ -104,7 +102,7 @@ func TestRegistryLogsHideCredentials(t *testing.T) {
 		}
 	}
 	// The request path follows the base URL's query, which Display drops.
-	for _, want := range []string{"url=http://registry.test/base\n", `urls="[file:///missing1 file:///missing2]"`} {
+	for _, want := range []string{"url=http://registry.test/base\n"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("logs lack %s:\n%s", want, logs.String())
 		}

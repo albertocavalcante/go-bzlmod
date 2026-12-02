@@ -81,9 +81,11 @@ func TestNewRegistryChain(t *testing.T) {
 			wantErr:      true,
 		},
 		{
-			name:         "all invalid file URLs",
+			// A missing local registry is an empty one, as in Bazel.
+			name:         "missing file registries",
 			registryURLs: []string{"file:///nonexistent/path1", "file:///nonexistent/path2"},
-			wantErr:      true,
+			wantErr:      false,
+			wantClients:  2,
 		},
 		{
 			name:         "single registry",
@@ -98,10 +100,10 @@ func TestNewRegistryChain(t *testing.T) {
 			wantClients:  2,
 		},
 		{
-			name:         "mixed valid and invalid file URLs",
+			name:         "missing file registry before a remote one",
 			registryURLs: []string{"file:///nonexistent/path", "https://bcr.bazel.build"},
 			wantErr:      false,
-			wantClients:  1,
+			wantClients:  2,
 		},
 	}
 
