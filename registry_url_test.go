@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+const mustBeAbsolute = " must name an absolute path, as file:///foo/bar or file:///c:/foo/bar on Windows; " +
+	"a host or an empty path would be read relative to the working directory"
+
 const registryQueryHelp = " cannot carry a query or fragment: requests append their paths to the registry URL, " +
 	"as Bazel does, so the path would end up in the query or fragment"
 
@@ -63,10 +66,16 @@ func TestRegistryURLWithQueryOrFragmentIsRefused(t *testing.T) {
 		{"token@registry.test/base", "registry URL <redacted> has no scheme -- supported schemes are: http://, https:// and file://"},
 		{"ftp://registry.test/base", "registry URL ftp://registry.test/base: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
 		{"https://user:pa ss@registry.test/base", "registry URL https://<redacted> is not a valid URL"},
-		{"file://", "registry URL file: path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"},
-		{"file://rel/reg", "registry URL file://rel/reg path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"},
+		{"file://", "registry URL file:" + mustBeAbsolute},
+		{"file://rel/reg", "registry URL file://rel/reg" + mustBeAbsolute},
 		{"file:rel/reg", "registry URL file:rel/reg path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"},
-		{"file://C:/reg", "registry URL file://C:/reg path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"},
+		{"file://C:/reg", "registry URL file://C:/reg" + mustBeAbsolute},
+		// Bazel compares the scheme as written.
+		{"HTTP://registry.test/base", "registry URL http://registry.test/base: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
+		{"FILE:///abs/reg", "registry URL file:///abs/reg: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
+		// java.net.URI refuses these characters; the value is shown as displayed.
+		{"https://registry.test/a b", "registry URL https://registry.test/a%20b is not a valid URL"},
+		{"https://registry.test/%zz", "registry URL https://registry.test/%zz is not a valid URL"},
 		{"file:///reg?x=1", "registry URL file:///reg" + registryQueryHelp},
 		{"file:///abs/reg", ""},
 		{"file:///C:/reg", ""},

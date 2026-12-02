@@ -8,29 +8,39 @@ import (
 	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
 )
 
-// validateRegistryURL refuses a registry URL Bazel cannot use, with Bazel's
-// reasons (RegistryFactoryImpl.createRegistry, Bazel 9.3.3:
-// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/RegistryFactoryImpl.java#L45):
-// one without a scheme, with a scheme other than http, https or file, or a
-// file URL that is not of the form file:///abs/path, since a relative or
-// empty path would name the working directory. It also refuses a query or
-// fragment: requests append their paths to the registry URL as text, as
-// IndexRegistry.constructUrl does (Bazel 9.3.3:
+// validateRegistryURL refuses a registry URL that cannot work, before any
+// request. Bazel's RegistryFactoryImpl.createRegistry (Bazel 9.3.3:
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/RegistryFactoryImpl.java#L45)
+// refuses a value java.net.URI cannot parse, one without a scheme, a scheme
+// other than exactly http, https or file (case-sensitive), and an opaque
+// file:foo; those reasons use its wording. This check is stricter than
+// Bazel for a file URL with a host or an empty path (file://rel/reg,
+// file://), which go-bzlmod would read relative to the working directory.
+// It also refuses a query or fragment: requests append their paths to the
+// registry URL as text, as IndexRegistry.constructUrl does (Bazel 9.3.3:
 // https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/IndexRegistry.java#L134),
 // so the path would end up in the query or fragment and every request would
-// miss. Bazel fails there too, later; this says why before any request.
+// miss. Bazel fails there too, at the request; this says why up front.
 func validateRegistryURL(raw string) error {
+	const fileScheme = "file"
+	const schemes = " -- supported schemes are: http://, https:// and file://"
 	u, err := url.Parse(raw)
 	switch {
-	case err != nil:
+	case err != nil || strings.ContainsAny(raw, " \"<>\\^`{|}"):
+		// java.net.URI refuses these characters too.
 		return &RegistryURLError{URL: raw, Reason: "is not a valid URL"}
 	case u.Scheme == "":
-		return &RegistryURLError{URL: raw, Reason: "has no scheme -- supported schemes are: http://, https:// and file://"}
-	case u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "file":
-		return &RegistryURLError{URL: raw, colon: true,
-			Reason: "unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"}
-	case u.Scheme == "file" && (u.Opaque != "" || u.Host != "" || u.Path == ""):
+		return &RegistryURLError{URL: raw, Reason: "has no scheme" + schemes}
+	}
+	// url.Parse lowercases the scheme; Bazel compares it as written.
+	switch scheme := raw[:len(u.Scheme)]; {
+	case scheme != "http" && scheme != "https" && scheme != fileScheme:
+		return &RegistryURLError{URL: raw, colon: true, Reason: "unrecognized registry URL protocol" + schemes}
+	case scheme == fileScheme && u.Opaque != "":
 		return &RegistryURLError{URL: raw, Reason: "path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"}
+	case scheme == fileScheme && (u.Host != "" || u.Path == ""):
+		return &RegistryURLError{URL: raw, Reason: "must name an absolute path, as file:///foo/bar or file:///c:/foo/bar on Windows; " +
+			"a host or an empty path would be read relative to the working directory"}
 	case u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#"):
 		return &RegistryURLError{URL: raw, Reason: "cannot carry a query or fragment: requests append their paths to the registry URL, " +
 			"as Bazel does, so the path would end up in the query or fragment"}

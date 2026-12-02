@@ -39,10 +39,12 @@ Supported URL schemes:
   directory that does not exist is an empty registry: every module is not found and the next
   registry is tried, as in Bazel.
 
-A registry URL without a scheme, with another scheme, with a relative or empty `file://` path,
-or with a query or fragment is refused before any request with a `RegistryURLError`, as Bazel's
-`RegistryFactoryImpl` refuses the first three. Requests append their paths to the registry URL, so
-a query or fragment would hold the path.
+A registry URL is refused before any request with a `RegistryURLError` when it is not a valid
+URL, has no scheme, has a scheme other than exactly `http`, `https` or `file`, or is an opaque
+`file:foo`, as Bazel's `RegistryFactoryImpl` refuses them. go-bzlmod is stricter for a `file://`
+URL with a host or an empty path, which it would read relative to the working directory, and for
+a query or fragment: requests append their paths to the registry URL, as in Bazel, so a query or
+fragment would hold the path.
 
 Default: BCR followed by the GitHub BCR mirror, with initial fallback only on 404.
 
