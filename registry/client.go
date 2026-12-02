@@ -141,7 +141,7 @@ func (c *Client) GetSource(ctx context.Context, moduleName, version string) (*So
 		return cached.(*Source), nil
 	}
 
-	url := fmt.Sprintf("%s/modules/%s/%s/source.json", c.baseURL, moduleName, version)
+	url := fmt.Sprintf("%s/modules/%s/%s/source.json", c.baseURL, moduleName, NormalizeVersion(version))
 	data, err := c.fetch(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch source for %s@%s: %w", moduleName, version, err)
@@ -167,7 +167,7 @@ func (c *Client) GetModuleFile(ctx context.Context, moduleName, version string) 
 	if err := ValidateModuleCoordinate(moduleName, version); err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("%s/modules/%s/%s/MODULE.bazel", c.baseURL, moduleName, version)
+	url := fmt.Sprintf("%s/modules/%s/%s/MODULE.bazel", c.baseURL, moduleName, NormalizeVersion(version))
 	return c.fetch(ctx, url)
 }
 

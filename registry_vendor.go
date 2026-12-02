@@ -85,7 +85,7 @@ func (v *vendorRegistry) GetModuleSource(ctx context.Context, moduleName, versio
 
 	// If source.json doesn't exist, synthesize a local_path source
 	if isNotFound(err) {
-		modulePath := filepath.Join(v.local.rootPath, "modules", moduleName, version)
+		modulePath := filepath.Join(v.local.rootPath, "modules", moduleName, registry.NormalizeVersion(version))
 		return &registry.Source{
 			Type: overrideTypeLocalPath,
 			Path: modulePath,
@@ -153,7 +153,7 @@ func (v *vendorRegistry) HasModule(moduleName string) bool {
 
 // HasVersion checks if a specific version of a module exists in the vendor directory.
 func (v *vendorRegistry) HasVersion(moduleName, version string) bool {
-	modulePath := filepath.Join(v.local.rootPath, "modules", moduleName, version, "MODULE.bazel")
+	modulePath := filepath.Join(v.local.rootPath, "modules", moduleName, registry.NormalizeVersion(version), "MODULE.bazel")
 	_, err := os.Stat(modulePath)
 	return err == nil
 }

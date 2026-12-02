@@ -135,8 +135,8 @@ func (r *localRegistry) GetModuleFile(ctx context.Context, moduleName, version s
 	default:
 	}
 
-	modulePath := filepath.Join(r.rootPath, "modules", moduleName, version, "MODULE.bazel")
-	traceURL := r.traceURL(moduleName, version, "MODULE.bazel")
+	modulePath := filepath.Join(r.rootPath, "modules", moduleName, registry.NormalizeVersion(version), "MODULE.bazel")
+	traceURL := r.traceURL(moduleName, registry.NormalizeVersion(version), "MODULE.bazel")
 	data, err := readLocalRegistryFile(r.rootPath, modulePath) // #nosec G304 -- path is constructed from registry root, not user input
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -178,8 +178,8 @@ func (r *localRegistry) GetModuleSource(ctx context.Context, moduleName, version
 	default:
 	}
 
-	sourcePath := filepath.Join(r.rootPath, "modules", moduleName, version, "source.json")
-	traceURL := r.traceURL(moduleName, version, "source.json")
+	sourcePath := filepath.Join(r.rootPath, "modules", moduleName, registry.NormalizeVersion(version), "source.json")
+	traceURL := r.traceURL(moduleName, registry.NormalizeVersion(version), "source.json")
 	data, err := readLocalRegistryFile(r.rootPath, sourcePath) // #nosec G304 -- path is constructed from registry root, not user input
 	if err != nil {
 		if os.IsNotExist(err) {
