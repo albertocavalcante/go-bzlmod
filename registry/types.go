@@ -174,15 +174,40 @@ func (m *Metadata) LatestVersion() string {
 }
 
 // IsYanked returns true if the given version is yanked.
+//
+// Bazel keys yanked versions by normalized Version, so "1.1.0" is yanked when
+// the metadata lists "1.1.0+abc" and the other way round.
 func (m *Metadata) IsYanked(version string) bool {
-	_, ok := m.YankedVersions[version]
+	_, ok := m.yank(version)
 	return ok
+}
+
+// yank finds the yank reason for version, comparing normalized forms. An exact
+// key wins over a build-metadata variant.
+func (m *Metadata) yank(version string) (string, bool) {
+	if reason, ok := m.YankedVersions[version]; ok {
+		return reason, true
+	}
+	want := NormalizeVersion(version)
+	var found string
+	var ok bool
+	// Pick the smallest matching key so the answer does not depend on map order.
+	for key := range m.YankedVersions {
+		if NormalizeVersion(key) == want && (!ok || key < found) {
+			found, ok = key, true
+		}
+	}
+	if ok {
+		return m.YankedVersions[found], true
+	}
+	return "", false
 }
 
 // YankReason returns the reason why a version was yanked.
 // Returns empty string if not yanked.
 func (m *Metadata) YankReason(version string) string {
-	return m.YankedVersions[version]
+	reason, _ := m.yank(version)
+	return reason
 }
 
 // IsDeprecated returns true if the module is deprecated.

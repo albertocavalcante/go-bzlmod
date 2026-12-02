@@ -440,7 +440,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	path := fmt.Sprintf("%s/%s/%s/MODULE.bazel", basePath, moduleName, registry.NormalizeVersion(version))
 	url := r.baseURL + "/" + path
 	if r.externalCache != nil {
-		if data, found, err := r.externalCache.Get(ctx, moduleName, version); err == nil && found {
+		if data, found, err := r.externalCache.Get(ctx, moduleName, registry.NormalizeVersion(version)); err == nil && found {
 			// Parse and validate the cached content
 			moduleInfo, err := parseModuleWithRegistryVersion("MODULE.bazel", data, version)
 			if err == nil {
@@ -477,7 +477,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	// 4. Store in external cache (errors ignored - don't break resolution)
 	if r.externalCache != nil {
 		// Best effort - don't fail resolution if cache write fails
-		_ = r.externalCache.Put(ctx, moduleName, version, data)
+		_ = r.externalCache.Put(ctx, moduleName, registry.NormalizeVersion(version), data)
 	}
 
 	// 5. Store in in-memory cache

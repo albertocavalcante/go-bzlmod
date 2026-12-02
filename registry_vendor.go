@@ -125,6 +125,12 @@ func (v *vendorRegistry) synthesizeMetadata(moduleName string) (*registry.Metada
 		}
 		// Skip non-version files like metadata.json
 		versionDir := entry.Name()
+		// Bazel reads only the normalized directory (see registry.NormalizeVersion),
+		// so a directory named with build metadata is not a version a read can
+		// reach: listing it would advertise one that GetModuleFile cannot serve.
+		if registry.NormalizeVersion(versionDir) != versionDir {
+			continue
+		}
 		moduleBazelPath := filepath.Join(moduleDir, versionDir, "MODULE.bazel")
 		if _, err := os.Stat(moduleBazelPath); err == nil {
 			versions = append(versions, versionDir)

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -88,5 +89,75 @@ func TestVendorRegistryHasVersionUsesTheNormalizedDirectory(t *testing.T) {
 	}
 	if vendor.HasVersion("a", "1.2.0") {
 		t.Error("HasVersion(a, 1.2.0) = true, want false")
+	}
+}
+
+// A vendor tree only exposes the directories Bazel can read: the listing and
+// the reads agree.
+func TestVendorRegistryListsOnlyReadableVersions(t *testing.T) {
+	root := t.TempDir()
+	for _, v := range []string{"1.0.0", "1.1.0+abc"} {
+		dir := filepath.Join(root, "modules", "m", v)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "MODULE.bazel"), []byte(`module(name = "m", version = "`+v+`")`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vendor := &vendorRegistry{local: newLocalRegistry(root)}
+	meta, err := vendor.GetModuleMetadata(context.Background(), "m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(meta.Versions) != "[1.0.0]" {
+		t.Fatalf("listed %v, want [1.0.0]", meta.Versions)
+	}
+	for _, v := range meta.Versions {
+		if !vendor.HasVersion("m", v) {
+			t.Errorf("listed version %s is not readable", v)
+		}
+	}
+}
+
+// The external cache holds one entry per file: the key is the normalized version.
+type recordingCache struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+func (c *recordingCache) Get(_ context.Context, name, version string) ([]byte, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keys = append(c.keys, "get "+name+"@"+version)
+	return nil, false, nil
+}
+
+func (c *recordingCache) Put(_ context.Context, name, version string, _ []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keys = append(c.keys, "put "+name+"@"+version)
+	return nil
+}
+
+func TestExternalCacheKeyUsesTheNormalizedVersion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, normalizedModule)
+	}))
+	defer server.Close()
+	cache := &recordingCache{}
+	client := newRegistryClientWithOptionsAndTrace(server.URL, nil, cache, 0, nil)
+	if _, err := client.GetModuleFile(context.Background(), "a", "1.1.0+previous"); err != nil {
+		t.Fatal(err)
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if len(cache.keys) != 2 {
+		t.Fatalf("cache calls = %v, want a get and a put", cache.keys)
+	}
+	for _, k := range cache.keys {
+		if !strings.HasSuffix(k, "@1.1.0") {
+			t.Errorf("cache key %q is not the normalized version", k)
+		}
 	}
 }

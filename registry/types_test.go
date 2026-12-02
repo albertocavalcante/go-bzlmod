@@ -307,3 +307,23 @@ func TestSource_MirrorURLsJSON(t *testing.T) {
 		}
 	}
 }
+
+// Bazel keys yanked versions by normalized Version, so build metadata does not
+// make a version a different one.
+func TestMetadata_YankedIgnoresBuildMetadata(t *testing.T) {
+	m := &Metadata{
+		Versions:       []string{"1.0.0", "1.1.0+11140bec96"},
+		YankedVersions: map[string]string{"1.1.0+11140bec96": "bad build"},
+	}
+	for _, v := range []string{"1.1.0", "1.1.0+11140bec96", "1.1.0+other"} {
+		if !m.IsYanked(v) {
+			t.Errorf("IsYanked(%q) = false, want true", v)
+		}
+		if got := m.YankReason(v); got != "bad build" {
+			t.Errorf("YankReason(%q) = %q, want %q", v, got, "bad build")
+		}
+	}
+	if m.IsYanked("1.0.0") || m.YankReason("1.0.0") != "" {
+		t.Error("1.0.0 reported as yanked")
+	}
+}
