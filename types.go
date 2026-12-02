@@ -170,7 +170,9 @@ type ResolutionList struct {
 	// RegistryFileHashes records Bazel-style registry file accesses made during
 	// resolution when TraceRegistryFiles is enabled.
 	//
-	// Keys are canonical registry URLs for MODULE.bazel and source.json files.
+	// Keys are canonical registry URLs for MODULE.bazel and source.json files,
+	// file:// registries included; ToLockfile leaves those out, as Bazel's
+	// lockfile does.
 	// Values are SHA-256 hex digests of the fetched content.
 	// A nil value means the file was probed but not found in that registry,
 	// which matches Bazel's "not found" lockfile semantics for higher-priority

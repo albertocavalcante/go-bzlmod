@@ -75,13 +75,16 @@ Enables Bazel-style registry tracing during resolution.
 When enabled:
 
 - `ResolutionList.RegistryFileHashes` includes canonical registry URLs for
-  `MODULE.bazel`, `source.json`, and `bazel_registry.json`.
+  `MODULE.bazel`, `source.json`, and `bazel_registry.json`. A `file://` registry's
+  `MODULE.bazel` and `source.json` files are keyed by the registry URL as configured,
+  as Bazel keys them.
 - Hash values are raw SHA-256 hex digests.
 - Nil values mean the URL was probed but not found, matching Bazel's
   `registryFileHashes` semantics for fallback misses.
 - `ModuleToResolve.Source` is populated for registry-backed and overridden modules.
 - `ResolutionList.ToLockfile()` can be used to convert the traced result into a
-  lockfile-compatible snapshot.
+  lockfile-compatible snapshot. It leaves out `file://` registry files, as Bazel's
+  lockfile does.
 
 This is the recommended mode for metadata-only mirroring and lockfile generation.
 
