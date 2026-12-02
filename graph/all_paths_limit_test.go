@@ -189,3 +189,25 @@ func TestGraph_AllPathsLimitDuplicateEdges(t *testing.T) {
 		t.Errorf("AllPathsLimit = %q, %v; want one path", got, complete)
 	}
 }
+
+// Paths of one length follow Bazel's version order, so a limit keeps
+// v@1.9's path before v@1.10's, where string order would put 1.10 first.
+func TestGraph_AllPathsLimitOrdersVersionsAsBazel(t *testing.T) {
+	root, tgt := key("root"), key("t")
+	v9, v10 := ModuleKey{Name: "v", Version: "1.9"}, ModuleKey{Name: "v", Version: "1.10"}
+	g := Build(root, []SimpleModule{
+		{Name: "root", Version: "1.0", Dependencies: []ModuleKey{v10, v9}},
+		{Name: "v", Version: "1.10", Dependencies: []ModuleKey{tgt}},
+		{Name: "v", Version: "1.9", Dependencies: []ModuleKey{tgt}},
+		{Name: "t", Version: "1.0"},
+	})
+
+	paths, complete := g.AllPathsLimit(root, tgt, 10)
+	if got, want := pathStrings(paths), []string{"root@1.0 v@1.9 t@1.0", "root@1.0 v@1.10 t@1.0"}; !reflect.DeepEqual(got, want) || !complete {
+		t.Errorf("AllPathsLimit = %q, %v; want %q, true", got, complete, want)
+	}
+	paths, complete = g.AllPathsLimit(root, tgt, 1)
+	if got, want := pathStrings(paths), []string{"root@1.0 v@1.9 t@1.0"}; !reflect.DeepEqual(got, want) || complete {
+		t.Errorf("AllPathsLimit limit 1 = %q, %v; want %q, false", got, complete, want)
+	}
+}

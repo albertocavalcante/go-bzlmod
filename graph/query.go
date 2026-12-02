@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/albertocavalcante/go-bzlmod/selection/version"
 )
 
 // Get returns the node for a module key, or nil if not found.
@@ -186,7 +188,7 @@ func (g *Graph) findAllPaths(current, target ModuleKey, path []ModuleKey, visite
 
 // AllPathsLimit returns at most limit simple dependency paths from one module
 // to another, shortest first and, among paths of one length, in lexical
-// order of their module keys. complete reports whether every path was
+// order of their modules (see compareKeys). complete reports whether every path was
 // returned. Unlike AllPaths, it finds each path with a bounded number of
 // breadth-first searches (Yen's k-shortest-paths algorithm), so a graph with
 // exponentially many paths, cyclic or not, cannot make it run unbounded. A
@@ -240,6 +242,81 @@ func (g *Graph) AllPathsLimit(from, to ModuleKey, limit int) (paths [][]ModuleKe
 	return paths[:limit], false
 }
 
+// ShortestPaths returns the dependency paths of minimal length from one module
+// to another, at most limit of them, in lexical order of their modules (see
+// compareKeys). A limit below 1 returns every shortest path, which can be
+// exponentially many.
+// complete reports whether every shortest path was returned. Duplicate edges
+// count once, and a shortest path never repeats a module.
+func (g *Graph) ShortestPaths(from, to ModuleKey, limit int) (paths [][]ModuleKey, complete bool) {
+	if g.Modules[from] == nil || g.Modules[to] == nil {
+		return nil, true
+	}
+	// Distances to "to", so the walk below takes only edges on a shortest
+	// path.
+	reverse := make(map[ModuleKey][]ModuleKey)
+	for key, node := range g.Modules {
+		for _, dep := range node.Dependencies {
+			reverse[dep] = append(reverse[dep], key)
+		}
+	}
+	dist := map[ModuleKey]int{to: 0}
+	for queue := []ModuleKey{to}; len(queue) > 0; queue = queue[1:] {
+		for _, prev := range reverse[queue[0]] {
+			if _, ok := dist[prev]; !ok {
+				dist[prev] = dist[queue[0]] + 1
+				queue = append(queue, prev)
+			}
+		}
+	}
+	if _, ok := dist[from]; !ok {
+		return nil, true
+	}
+	// A depth-first walk over children in key order lists the paths in
+	// lexical order; it stops at the first path past the limit.
+	var walk func(path []ModuleKey) bool
+	walk = func(path []ModuleKey) bool {
+		cur := path[len(path)-1]
+		if cur == to {
+			if limit > 0 && len(paths) == limit {
+				return false
+			}
+			paths = append(paths, slices.Clone(path))
+			return true
+		}
+		for _, next := range g.sortedDependencies(cur) {
+			if d, ok := dist[next]; ok && d == dist[cur]-1 && !walk(append(path, next)) {
+				return false
+			}
+		}
+		return true
+	}
+	complete = walk([]ModuleKey{from})
+	return paths, complete
+}
+
+// compareKeys is the order of modules within paths: by name, then by Bazel's
+// version order, so x@1.9 comes before x@1.10, then by the literal version
+// for versions Bazel compares equal. A version Bazel cannot parse comes after
+// every one it can, and such versions compare as strings, so the order stays
+// total; version.Compare alone would mix the two orders.
+func compareKeys(a, b ModuleKey) int {
+	if c := strings.Compare(a.Name, b.Name); c != 0 {
+		return c
+	}
+	_, errA := version.Parse(a.Version)
+	_, errB := version.Parse(b.Version)
+	switch {
+	case errA == nil && errB == nil:
+		return cmp.Or(version.Compare(a.Version, b.Version), strings.Compare(a.Version, b.Version))
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	}
+	return strings.Compare(a.Version, b.Version)
+}
+
 // firstPath returns the shortest path from from to to, lexically smallest
 // among equals, that avoids bannedNodes and leaves from by no edge into
 // bannedFirst; nil if there is none.
@@ -283,12 +360,9 @@ func (g *Graph) firstPath(from, to ModuleKey, bannedNodes, bannedFirst map[Modul
 	return path
 }
 
-// comparePaths orders paths by length, then lexically by module key.
+// comparePaths orders paths by length, then lexically by compareKeys.
 func comparePaths(a, b []ModuleKey) int {
-	if c := cmp.Compare(len(a), len(b)); c != 0 {
-		return c
-	}
-	return slices.CompareFunc(a, b, func(x, y ModuleKey) int { return strings.Compare(x.String(), y.String()) })
+	return cmp.Or(cmp.Compare(len(a), len(b)), slices.CompareFunc(a, b, compareKeys))
 }
 
 func pathKey(p []ModuleKey) string {
@@ -299,14 +373,15 @@ func pathKey(p []ModuleKey) string {
 	return strings.Join(keys, " ")
 }
 
-// sortedDependencies returns key's dependencies in key order, each once.
+// sortedDependencies returns key's dependencies in compareKeys order, each
+// once.
 func (g *Graph) sortedDependencies(key ModuleKey) []ModuleKey {
 	node := g.Modules[key]
 	if node == nil {
 		return nil
 	}
 	deps := slices.Clone(node.Dependencies)
-	slices.SortFunc(deps, func(a, b ModuleKey) int { return strings.Compare(a.String(), b.String()) })
+	slices.SortFunc(deps, compareKeys)
 	return slices.Compact(deps)
 }
 
