@@ -54,7 +54,7 @@ func newLocalRegistry(rootPath string) *localRegistry {
 	}
 }
 
-// parseFileURL extracts the path from a file:// URL.
+// fileURLPath extracts the path from a file:// URL.
 // Handles both Unix (file:///path) and Windows (file:///C:/path) formats.
 //
 // Examples:
