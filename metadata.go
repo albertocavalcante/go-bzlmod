@@ -1,8 +1,13 @@
 package gobzlmod
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"sync"
+
+	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
 )
 
 // checkModuleMetadata fetches metadata for all modules and marks yanked/deprecated status.
@@ -23,9 +28,12 @@ import (
 // is also marked YankAllowed, so YankedBehavior and Summary.YankedModules
 // leave it out.
 //
-// Error handling follows Bazel's fail-open pattern: if metadata cannot be fetched for a
-// module, that module is silently skipped and resolution continues. This matches
-// YankedVersionsFunction.java behavior.
+// Error handling follows Bazel's fail-open pattern (YankedVersionsFunction
+// and IndexRegistry.getYankedVersions, Bazel 9.3.3): a registry without the
+// module's metadata.json yanks nothing, and one whose metadata.json cannot be
+// read or parsed leaves the module unchecked, with its MetadataError set and
+// Bazel's "Could not read metadata file" warning added to list.Warnings.
+// Resolution continues either way.
 func checkModuleMetadata(ctx context.Context, registry Registry, opts ResolutionOptions, list *ResolutionList) {
 	// Build allowed yanked versions set for quick lookup
 	allowedYanked := buildAllowedYankedSet(opts.AllowYankedVersions)
@@ -36,6 +44,7 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 		yankReason        string
 		deprecated        bool
 		deprecationReason string
+		metadataError     string
 	}
 
 	results := make(chan result, len(list.Modules))
@@ -52,9 +61,11 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 			}
 			origin := metadataRegistryForModule(registry, *module, opts)
 			metadata, err := moduleMetadataForVersion(ctx, origin, module.Name, module.Version)
+			if errors.Is(err, ErrModuleNotFound) {
+				return
+			}
 			if err != nil {
-				// Bazel's fail-open pattern: metadata fetch failures don't block resolution.
-				// This matches YankedVersionsFunction.java behavior (lines 47-62).
+				results <- result{idx: idx, metadataError: urltext.RedactError(err).Error()}
 				return
 			}
 
@@ -96,6 +107,23 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 		if res.deprecated {
 			list.Modules[res.idx].IsDeprecated = true
 			list.Modules[res.idx].DeprecationReason = res.deprecationReason
+		}
+		list.Modules[res.idx].MetadataError = res.metadataError
+	}
+
+	// Warn once per module name and registry, as Bazel keys the yanked
+	// versions it reads, in the order of list.Modules.
+	warned := make(map[string]bool)
+	for i := range list.Modules {
+		module := &list.Modules[i]
+		if module.MetadataError == "" {
+			continue
+		}
+		warning := fmt.Sprintf("Could not read metadata file for module %s from registry %s: %s",
+			module.Name, urltext.Display(cmp.Or(module.Registry, registry.BaseURL())), module.MetadataError)
+		if !warned[warning] {
+			warned[warning] = true
+			list.Warnings = append(list.Warnings, warning)
 		}
 	}
 }
