@@ -81,53 +81,16 @@ func TestLocalRegistry_BaseURL(t *testing.T) {
 	}
 }
 
-func TestParseFileURL(t *testing.T) {
-	tests := []struct {
-		name    string
-		url     string
-		wantErr bool
-		// We don't check exact paths since they're OS-dependent after filepath.Clean
-	}{
-		{
-			name: "Unix path",
-			url:  "file:///tmp/registry",
-		},
-		{
-			name: "Unix nested path",
-			url:  "file:///home/user/bazel/registry",
-		},
-		{
-			name: "Windows path uppercase",
-			url:  "file:///C:/Users/registry",
-		},
-		{
-			name: "Windows path lowercase",
-			url:  "file:///c:/Users/registry",
-		},
-		{
-			name:    "Not a file URL",
-			url:     "https://example.com",
-			wantErr: true,
-		},
+func TestFileURLPath(t *testing.T) {
+	// Paths are OS-dependent after filepath.Clean, so only non-emptiness and
+	// the Windows drive letter are checked.
+	for _, url := range []string{"file:///tmp/registry", "file:///home/user/bazel/registry", "file:///C:/Users/registry", "file:///c:/Users/registry"} {
+		if got := fileURLPath(url); got == "" || strings.HasPrefix(got, "file:") {
+			t.Errorf("fileURLPath(%q) = %q", url, got)
+		}
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseFileURL(tt.url)
-			if tt.wantErr {
-				if err == nil {
-					t.Error("Expected error, got nil")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Unexpected error: %v", err)
-			}
-			// Just verify we got a non-empty path
-			if got == "" {
-				t.Error("parseFileURL returned empty path")
-			}
-		})
+	if got := fileURLPath("file:///C:/Users/registry"); !strings.HasPrefix(got, "C:") {
+		t.Errorf("fileURLPath kept the slash before the drive letter: %q", got)
 	}
 }
 

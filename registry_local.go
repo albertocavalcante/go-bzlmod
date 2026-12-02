@@ -54,7 +54,7 @@ func newLocalRegistry(rootPath string) *localRegistry {
 	}
 }
 
-// parseFileURL extracts the path from a file:// URL.
+// fileURLPath extracts the path from a file:// URL.
 // Handles both Unix (file:///path) and Windows (file:///C:/path) formats.
 //
 // Examples:
@@ -62,12 +62,7 @@ func newLocalRegistry(rootPath string) *localRegistry {
 //	Unix:    file:///tmp/registry      -> /tmp/registry
 //	Windows: file:///C:/Users/registry -> C:/Users/registry
 //	Windows: file:///c:/Users/registry -> c:/Users/registry
-func parseFileURL(url string) (string, error) {
-	if !strings.HasPrefix(url, "file://") {
-		return "", fmt.Errorf("not a file:// URL: %s", url)
-	}
-
-	// Remove file:// prefix
+func fileURLPath(url string) string {
 	path := strings.TrimPrefix(url, "file://")
 
 	// Handle Windows paths: file:///C:/path or file:///c:/path -> C:/path
@@ -77,7 +72,7 @@ func parseFileURL(url string) (string, error) {
 	}
 
 	// Use filepath.Clean to normalize to OS-native separators
-	return filepath.Clean(path), nil
+	return filepath.Clean(path)
 }
 
 // isWindowsDriveLetter returns true if c is a valid Windows drive letter (A-Z, a-z).
@@ -246,25 +241,17 @@ func isFileURL(url string) bool {
 // If cache is nil, no external caching is used (only applies to remote registries).
 // If timeout is positive, it overrides the client's timeout (for remote registries).
 // If logger is nil, logging is disabled.
-func createRegistryClientWithAllOptionsAndTrace(url string, client *http.Client, cache ModuleCache, timeout time.Duration, logger *slog.Logger, trace *registryFileTrace) (Registry, error) {
+//
+// A file:// registry whose directory does not exist is an empty registry:
+// every lookup is not found, as in Bazel, whose IndexRegistry.grabFile raises
+// NotFoundException for a missing file (Bazel 9.3.3:
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/IndexRegistry.java#L146).
+func createRegistryClientWithAllOptionsAndTrace(url string, client *http.Client, cache ModuleCache, timeout time.Duration, logger *slog.Logger, trace *registryFileTrace) Registry {
 	if isFileURL(url) {
-		path, err := parseFileURL(url)
-		if err != nil {
-			return nil, fmt.Errorf("parse file URL %s: %w", url, err)
-		}
-		// Verify path exists
-		if _, err := os.Stat(path); err != nil {
-			if os.IsNotExist(err) {
-				return nil, fmt.Errorf("local registry path does not exist: %s", path)
-			}
-			return nil, fmt.Errorf("cannot access local registry path %s: %w", path, err)
-		}
 		// Local registries don't use external cache (they're already local)
-		return newLocalRegistry(path), nil
+		return newLocalRegistry(fileURLPath(url))
 	}
-
-	// Remote registry
-	return newRegistryClientWithAllOptionsAndTrace(url, client, cache, timeout, logger, trace), nil
+	return newRegistryClientWithAllOptionsAndTrace(url, client, cache, timeout, logger, trace)
 }
 
 // readLocalRegistryFile confines reads even when registry entries are symlinks.
