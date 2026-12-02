@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
@@ -30,10 +31,12 @@ import (
 //
 // Error handling follows Bazel's fail-open pattern (YankedVersionsFunction
 // and IndexRegistry.getYankedVersions, Bazel 9.3.3): a registry without the
-// module's metadata.json yanks nothing, and one whose metadata.json cannot be
-// read or parsed leaves the module unchecked, with its MetadataError set and
-// Bazel's "Could not read metadata file" warning added to list.Warnings.
-// Resolution continues either way.
+// module's metadata.json, or with a blank one, yanks nothing, and one whose
+// metadata.json cannot be read or parsed leaves the module unchecked, with
+// its MetadataError set and Bazel's "Could not read metadata file" warning
+// added to list.Warnings. Resolution continues either way. Unlike Bazel, a
+// yanked_versions key that is not a valid version is tolerated, not a parse
+// error.
 func checkModuleMetadata(ctx context.Context, registry Registry, opts ResolutionOptions, list *ResolutionList) {
 	// Build allowed yanked versions set for quick lookup
 	allowedYanked := buildAllowedYankedSet(opts.AllowYankedVersions)
@@ -65,7 +68,13 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 				return
 			}
 			if err != nil {
-				results <- result{idx: idx, metadataError: urltext.RedactError(err).Error()}
+				// A transport's own message can hold the request URL, credentials
+				// included, where RedactError does not reach.
+				cause := urltext.RedactError(err).Error()
+				if registryURL := cmp.Or(module.Registry, registry.BaseURL()); registryURL != "" {
+					cause = strings.ReplaceAll(cause, registryURL, urltext.Display(registryURL))
+				}
+				results <- result{idx: idx, metadataError: cause}
 				return
 			}
 
@@ -126,6 +135,13 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 			list.Warnings = append(list.Warnings, warning)
 		}
 	}
+}
+
+// blankMetadataError reports a metadata.json holding only whitespace, which
+// Bazel reads as absent (IndexRegistry.grabJson, Bazel 9.3.3), so it matches
+// ErrModuleNotFound.
+func blankMetadataError(moduleName string) error {
+	return fmt.Errorf("metadata.json of module %s is blank: %w", moduleName, ErrModuleNotFound)
 }
 
 // metadataRegistryForModule preserves explicit registry overrides as well as

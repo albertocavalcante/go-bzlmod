@@ -1,6 +1,7 @@
 package gobzlmod
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -220,6 +221,9 @@ func (r *localRegistry) GetModuleMetadata(ctx context.Context, moduleName string
 		return nil, fmt.Errorf("read local metadata %s: %w", metadataPath, err)
 	}
 
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, blankMetadataError(moduleName)
+	}
 	var metadata registry.Metadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("parse local metadata %s: %w", metadataPath, err)
