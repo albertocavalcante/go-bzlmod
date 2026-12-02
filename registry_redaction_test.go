@@ -42,20 +42,8 @@ func TestRegistryErrorsHideCredentials(t *testing.T) {
 			want: `build dependency graph: fetch alpha@1.0: read http://registry.test/base/modules/alpha/1.0/MODULE.bazel: connection reset`,
 		},
 		{
-			name:       "request cannot be built",
-			registries: []string{"https://user:pa ss@registry.test/base"},
-			transport:  func(*http.Request) (*http.Response, error) { panic("no request expected") },
-			want:       `build dependency graph: fetch alpha@1.0: parse "https://<redacted>": net/url: invalid userinfo`,
-		},
-		{
-			name:       "scheme-less registry",
-			registries: []string{"token@registry.test/base"},
-			transport:  nil,
-			want:       `build dependency graph: fetch alpha@1.0: Get "<redacted>": unsupported protocol scheme ""`,
-		},
-		{
 			name:       "not in any registry",
-			registries: []string{registry, "https://other:token@mirror.test/r#frag"},
+			registries: []string{registry, "https://other:token@mirror.test/r"},
 			transport: func(r *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
 			},
@@ -77,6 +65,21 @@ func TestRegistryErrorsHideCredentials(t *testing.T) {
 	}
 }
 
+// Resolve refuses such registry URLs up front (validateRegistryURL), so the
+// request errors of a client built from one directly are checked here.
+func TestRegistryClientRequestErrorsHideCredentials(t *testing.T) {
+	for _, tc := range []struct{ base, want string }{
+		{"https://user:pa ss@registry.test/base", `parse "https://<redacted>": net/url: invalid userinfo`},
+		{"token@registry.test/base", `Get "<redacted>": unsupported protocol scheme ""`},
+	} {
+		client := newRegistryClientWithAllOptionsAndTrace(tc.base, &http.Client{}, nil, 0, nil, nil)
+		_, err := client.GetModuleFile(context.Background(), "alpha", "1.0")
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: got %v, want %s", tc.want, err, tc.want)
+		}
+	}
+}
+
 func TestRegistryErrorShowsURLWithoutCredentials(t *testing.T) {
 	err := &RegistryError{StatusCode: http.StatusForbidden, URL: "https://user:secret@registry.test/bazel_registry.json?token=abc"}
 	if got, want := err.Error(), "registry returned status 403 for https://registry.test/bazel_registry.json"; got != want {
@@ -93,16 +96,15 @@ func TestRegistryLogsHideCredentials(t *testing.T) {
 	}}}
 	root := ContentSource(discoveryModule("root", "1.0") + discoveryDep("alpha", "1.0"))
 
-	_, _ = Resolve(context.Background(), root, WithRegistries("http://user:secret@registry.test/base?token=abc"),
+	_, _ = Resolve(context.Background(), root, WithRegistries("http://user:secret@registry.test/base"),
 		WithHTTPClient(failing), WithRegistryTrace(), WithLogger(logger))
 
-	for _, secret := range []string{"user", "secret", "token"} {
+	for _, secret := range []string{"user", "secret"} {
 		if strings.Contains(logs.String(), secret) {
 			t.Errorf("logs contain %q:\n%s", secret, logs.String())
 		}
 	}
-	// The request path follows the base URL's query, which Display drops.
-	for _, want := range []string{"url=http://registry.test/base\n"} {
+	for _, want := range []string{"url=http://registry.test/base/bazel_registry.json\n"} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("logs lack %s:\n%s", want, logs.String())
 		}

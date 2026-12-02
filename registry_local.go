@@ -248,8 +248,12 @@ func isFileURL(url string) bool {
 // https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/IndexRegistry.java#L146).
 func createRegistryClientWithAllOptionsAndTrace(url string, client *http.Client, cache ModuleCache, timeout time.Duration, logger *slog.Logger, trace *registryFileTrace) Registry {
 	if isFileURL(url) {
+		path := fileURLPath(url)
+		if _, err := os.Stat(path); logger != nil && os.IsNotExist(err) {
+			logger.Debug("local registry directory does not exist; every lookup in it is not found", "path", path)
+		}
 		// Local registries don't use external cache (they're already local)
-		return newLocalRegistry(fileURLPath(url))
+		return newLocalRegistry(path)
 	}
 	return newRegistryClientWithAllOptionsAndTrace(url, client, cache, timeout, logger, trace)
 }

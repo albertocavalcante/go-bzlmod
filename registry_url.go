@@ -1,0 +1,110 @@
+package gobzlmod
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+
+	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
+)
+
+// validateRegistryURL refuses a registry URL that cannot work, before any
+// request. Bazel's RegistryFactoryImpl.createRegistry (Bazel 9.3.3:
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/RegistryFactoryImpl.java#L45)
+// refuses a value java.net.URI cannot parse, one without a scheme, a scheme
+// other than exactly http, https or file (case-sensitive), and an opaque
+// file:foo; those reasons use its wording. This check is stricter than
+// Bazel for a file URL with a host or an empty path (file://rel/reg,
+// file://), which go-bzlmod would read relative to the working directory.
+// It also refuses a query or fragment: requests append their paths to the
+// registry URL as text, as IndexRegistry.constructUrl does (Bazel 9.3.3:
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/IndexRegistry.java#L134),
+// so the path would end up in the query or fragment and every request would
+// miss. Bazel fails there too, at the request; this says why up front.
+func validateRegistryURL(raw string) error {
+	const fileScheme = "file"
+	const schemes = " -- supported schemes are: http://, https:// and file://"
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || strings.ContainsAny(raw, " \"<>\\^`{|}") || bracketOutsideHost(u):
+		// java.net.URI refuses these characters too.
+		return &RegistryURLError{URL: raw, Reason: "is not a valid URL"}
+	case u.Scheme == "":
+		return &RegistryURLError{URL: raw, Reason: "has no scheme" + schemes}
+	}
+	// url.Parse lowercases the scheme; Bazel compares it as written.
+	switch scheme := raw[:len(u.Scheme)]; {
+	case scheme != "http" && scheme != "https" && scheme != fileScheme:
+		return &RegistryURLError{URL: raw, colon: true, Reason: "unrecognized registry URL protocol" + schemes}
+	case scheme == fileScheme && u.Opaque != "":
+		return &RegistryURLError{URL: raw, Reason: "path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"}
+	case scheme == fileScheme && (u.Host != "" || u.Path == ""):
+		return &RegistryURLError{URL: raw, Reason: "must name an absolute path, as file:///foo/bar or file:///c:/foo/bar on Windows; " +
+			"a host or an empty path would be read relative to the working directory"}
+	case u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#"):
+		return &RegistryURLError{URL: raw, Reason: "cannot carry a query or fragment: requests append their paths to the registry URL, " +
+			"as Bazel does, so the path would end up in the query or fragment"}
+	}
+	return nil
+}
+
+// RegistryURLError reports a registry URL that cannot be used, found before
+// any request. URL is the value as given, credentials included; Error shows
+// it without credentials, query or fragment. Reason says what is wrong.
+type RegistryURLError struct {
+	URL    string
+	Reason string
+	colon  bool // Bazel's wording for an unknown scheme reads "URL: reason"
+}
+
+func (e *RegistryURLError) Error() string {
+	sep := " "
+	if e.colon {
+		sep = ": "
+	}
+	return "registry URL " + shownRegistryURL(e.URL) + sep + e.Reason
+}
+
+// shownRegistryURL is the URL as written when it has nothing to hide (no
+// userinfo, query, fragment or non-printable byte), and otherwise as
+// urltext.Display shows it, with the scheme still as written: url.Parse
+// lowercases it, and the reason may be about that very scheme.
+func shownRegistryURL(raw string) string {
+	shown := urltext.Display(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return shown
+	}
+	printable := strings.IndexFunc(raw, func(r rune) bool { return r <= ' ' || r >= 0x7f }) < 0
+	if u.User == nil && u.RawQuery == "" && !u.ForceQuery && !strings.Contains(raw, "#") && printable {
+		return raw
+	}
+	if scheme := raw[:len(u.Scheme)]; strings.HasPrefix(shown, u.Scheme+":") {
+		return scheme + shown[len(u.Scheme):]
+	}
+	return shown
+}
+
+// bracketOutsideHost reports '[' or ']' anywhere but an IPv6 host literal,
+// where java.net.URI refuses them.
+func bracketOutsideHost(u *url.URL) bool {
+	rest := u.Opaque + u.Path + u.RawQuery + u.Fragment
+	if u.User != nil {
+		rest += u.User.String()
+	}
+	return strings.ContainsAny(rest, "[]")
+}
+
+// validateOverrideRegistries checks the registry URLs the root module's
+// overrides name.
+func validateOverrideRegistries(overrides []Override) error {
+	for _, o := range overrides {
+		if o.Registry == "" {
+			continue
+		}
+		if err := validateRegistryURL(o.Registry); err != nil {
+			return fmt.Errorf("%s_override of %s: %w", o.Type, o.ModuleName, err)
+		}
+	}
+	return nil
+}
