@@ -26,7 +26,7 @@ func validateRegistryURL(raw string) error {
 	const schemes = " -- supported schemes are: http://, https:// and file://"
 	u, err := url.Parse(raw)
 	switch {
-	case err != nil || strings.ContainsAny(raw, " \"<>\\^`{|}"):
+	case err != nil || strings.ContainsAny(raw, " \"<>\\^`{|}") || bracketOutsideHost(u):
 		// java.net.URI refuses these characters too.
 		return &RegistryURLError{URL: raw, Reason: "is not a valid URL"}
 	case u.Scheme == "":
@@ -62,7 +62,37 @@ func (e *RegistryURLError) Error() string {
 	if e.colon {
 		sep = ": "
 	}
-	return "registry URL " + urltext.Display(e.URL) + sep + e.Reason
+	return "registry URL " + shownRegistryURL(e.URL) + sep + e.Reason
+}
+
+// shownRegistryURL is the URL as written when it has nothing to hide (no
+// userinfo, query, fragment or non-printable byte), and otherwise as
+// urltext.Display shows it, with the scheme still as written: url.Parse
+// lowercases it, and the reason may be about that very scheme.
+func shownRegistryURL(raw string) string {
+	shown := urltext.Display(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return shown
+	}
+	printable := strings.IndexFunc(raw, func(r rune) bool { return r <= ' ' || r >= 0x7f }) < 0
+	if u.User == nil && u.RawQuery == "" && !u.ForceQuery && !strings.Contains(raw, "#") && printable {
+		return raw
+	}
+	if scheme := raw[:len(u.Scheme)]; strings.HasPrefix(shown, u.Scheme+":") {
+		return scheme + shown[len(u.Scheme):]
+	}
+	return shown
+}
+
+// bracketOutsideHost reports '[' or ']' anywhere but an IPv6 host literal,
+// where java.net.URI refuses them.
+func bracketOutsideHost(u *url.URL) bool {
+	rest := u.Opaque + u.Path + u.RawQuery + u.Fragment
+	if u.User != nil {
+		rest += u.User.String()
+	}
+	return strings.ContainsAny(rest, "[]")
 }
 
 // validateOverrideRegistries checks the registry URLs the root module's

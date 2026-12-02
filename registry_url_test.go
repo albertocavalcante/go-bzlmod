@@ -66,13 +66,19 @@ func TestRegistryURLWithQueryOrFragmentIsRefused(t *testing.T) {
 		{"token@registry.test/base", "registry URL <redacted> has no scheme -- supported schemes are: http://, https:// and file://"},
 		{"ftp://registry.test/base", "registry URL ftp://registry.test/base: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
 		{"https://user:pa ss@registry.test/base", "registry URL https://<redacted> is not a valid URL"},
-		{"file://", "registry URL file:" + mustBeAbsolute},
+		{"file://", "registry URL file://" + mustBeAbsolute},
 		{"file://rel/reg", "registry URL file://rel/reg" + mustBeAbsolute},
 		{"file:rel/reg", "registry URL file:rel/reg path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"},
 		{"file://C:/reg", "registry URL file://C:/reg" + mustBeAbsolute},
 		// Bazel compares the scheme as written.
-		{"HTTP://registry.test/base", "registry URL http://registry.test/base: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
-		{"FILE:///abs/reg", "registry URL file:///abs/reg: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
+		{"HTTP://registry.test/base", "registry URL HTTP://registry.test/base: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
+		{"FILE:///abs/reg", "registry URL FILE:///abs/reg: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
+		{"Https://registry.test", "registry URL Https://registry.test: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
+		// The scheme stays as written when the rest is redacted.
+		{"HTTP://user:secret@registry.test/base", "registry URL HTTP://registry.test/base: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"},
+		{"https://registry.test/a[b]", "registry URL https://registry.test/a[b] is not a valid URL"},
+		{"https://registry.test/x?q=[1]", "registry URL https://registry.test/x is not a valid URL"},
+		{"https://[::1]:8080/reg", ""},
 		// java.net.URI refuses these characters; the value is shown as displayed.
 		{"https://registry.test/a b", "registry URL https://registry.test/a%20b is not a valid URL"},
 		{"https://registry.test/%zz", "registry URL https://registry.test/%zz is not a valid URL"},
