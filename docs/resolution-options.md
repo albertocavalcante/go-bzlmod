@@ -152,6 +152,10 @@ gobzlmod.WithYankedCheck(check bool)
 
 Enable fetching metadata to detect yanked versions. When false, `Yanked` and `YankReason` fields are not populated.
 
+As in Bazel, a registry without a module's `metadata.json` yanks nothing. A `metadata.json` that cannot be read or parsed
+leaves the module unchecked: its `MetadataError` says why, `result.Warnings` gets Bazel's "Could not read metadata file
+for module ..." warning, and resolution continues.
+
 Default: `false`
 
 ### WithYankedBehavior
