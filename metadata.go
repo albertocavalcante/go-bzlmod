@@ -84,12 +84,13 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 
 	for res := range results {
 		if res.yanked {
-			// Check if this specific module@version is allowed
+			// An allowed version stays marked, as Bazel records it among the
+			// selected yanked versions (BazelModuleResolutionFunction.
+			// checkNoYankedVersions, Bazel 9.3.3).
 			moduleKey := list.Modules[res.idx].Name + "@" + list.Modules[res.idx].Version
-			if !allowedYanked["all"] && !allowedYanked[moduleKey] {
-				list.Modules[res.idx].Yanked = true
-				list.Modules[res.idx].YankReason = res.yankReason
-			}
+			list.Modules[res.idx].Yanked = true
+			list.Modules[res.idx].YankReason = res.yankReason
+			list.Modules[res.idx].YankAllowed = allowedYanked["all"] || allowedYanked[moduleKey]
 		}
 		if res.deprecated {
 			list.Modules[res.idx].IsDeprecated = true

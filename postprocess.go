@@ -19,7 +19,7 @@ func computeSummary(list *ResolutionList) {
 		} else {
 			list.Summary.ProductionModules++
 		}
-		if m.Yanked {
+		if m.Yanked && !m.YankAllowed {
 			list.Summary.YankedModules++
 		}
 		if m.IsDeprecated {
@@ -43,7 +43,7 @@ func applyYankedBehavior(list *ResolutionList, opts ResolutionOptions) error {
 		// Yanked info is populated but no warnings or errors.
 	case YankedVersionWarn:
 		for _, m := range list.Modules {
-			if m.Yanked {
+			if m.Yanked && !m.YankAllowed {
 				list.Warnings = append(list.Warnings,
 					fmt.Sprintf("module %s@%s is yanked: %s", m.Name, m.Version, m.YankReason))
 			}
@@ -51,7 +51,7 @@ func applyYankedBehavior(list *ResolutionList, opts ResolutionOptions) error {
 	case YankedVersionError:
 		yankedModules := make([]ModuleToResolve, 0, list.Summary.YankedModules)
 		for _, m := range list.Modules {
-			if m.Yanked {
+			if m.Yanked && !m.YankAllowed {
 				yankedModules = append(yankedModules, m)
 			}
 		}
