@@ -258,6 +258,11 @@ func NewRegistry(urls []string, opts ...RegistryOption) (Registry, error) {
 	if len(urls) == 0 {
 		return nil, errors.New("at least one registry URL is required")
 	}
+	for _, u := range urls {
+		if err := validateRegistryURL(u); err != nil {
+			return nil, err
+		}
+	}
 
 	return newRegistryChainWithAllOptions(urls, cfg.httpClient, cfg.cache, cfg.timeout, cfg.logger)
 }
@@ -280,10 +285,6 @@ func NewRegistry(urls []string, opts ...RegistryOption) (Registry, error) {
 //
 // The default configuration provides resilience against BCR outages.
 // See: https://github.com/bazelbuild/bazel/issues/28101
-//
-// Panics if no valid registries could be created from the provided URLs.
-// This should only happen with invalid URLs; the default registries are
-// guaranteed to be valid.
 //
 // Examples:
 //

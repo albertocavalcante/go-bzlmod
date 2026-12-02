@@ -196,6 +196,11 @@ func validateOptions(opts *ResolutionOptions) error {
 	if opts.BazelCompatibilityMode < BazelCompatibilityOff || opts.BazelCompatibilityMode > BazelCompatibilityError {
 		return fmt.Errorf("invalid Bazel compatibility mode: %d", opts.BazelCompatibilityMode)
 	}
+	for _, registry := range opts.Registries {
+		if err := validateRegistryURL(registry); err != nil {
+			return err
+		}
+	}
 	if opts.Timeout < 0 {
 		return errors.New("timeout must be positive")
 	}

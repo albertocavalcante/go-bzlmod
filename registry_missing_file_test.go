@@ -1,8 +1,10 @@
 package gobzlmod
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -41,5 +43,17 @@ func TestMissingFileRegistryIsEmpty(t *testing.T) {
 	}
 	if got := resolvedCoordinates(list); len(got) != 1 || got[0] != "alpha@1.0" {
 		t.Fatalf("chain resolved %v, want [alpha@1.0]", got)
+	}
+}
+
+// The missing directory is still reported, at debug level.
+func TestMissingFileRegistryIsLogged(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "missing")
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	_, _ = Resolve(context.Background(), ContentSource(discoveryModule("root", "1.0")+discoveryDep("alpha", "1.0")),
+		WithRegistries("file://"+filepath.ToSlash(dir)), WithLogger(logger))
+	if !strings.Contains(logs.String(), `msg="local registry directory does not exist; every lookup in it is not found" path=`+dir) {
+		t.Errorf("logs lack the missing directory:\n%s", logs.String())
 	}
 }

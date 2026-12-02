@@ -35,8 +35,14 @@ Supported URL schemes:
 
 - `https://` — Remote registry
 - `http://` — Remote (not recommended for production)
-- `file://` — Local filesystem registry. A directory that does not exist is an empty registry:
-  every module is not found and the next registry is tried, as in Bazel.
+- `file://` — Local filesystem registry, as `file:///abs/path` (`file:///c:/path` on Windows). A
+  directory that does not exist is an empty registry: every module is not found and the next
+  registry is tried, as in Bazel.
+
+A registry URL without a scheme, with another scheme, with a relative or empty `file://` path,
+or with a query or fragment is refused before any request, as Bazel's `RegistryFactoryImpl`
+refuses the first three. Requests append their paths to the registry URL, so a query or fragment
+would hold the path.
 
 Default: BCR followed by the GitHub BCR mirror, with initial fallback only on 404.
 

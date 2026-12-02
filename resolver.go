@@ -131,6 +131,9 @@ func (r *selectionResolver) Resolve(ctx context.Context, rootModule *ModuleInfo)
 	if rootModule == nil {
 		return nil, fmt.Errorf("root module is nil")
 	}
+	if err := validateOverrideRegistries(rootModule.Overrides); err != nil {
+		return nil, err
+	}
 
 	// Phase 1: Build the raw dependency graph by fetching all transitive deps
 	depGraph, moduleInfoCache, err := r.buildDepGraph(ctx, rootModule)
