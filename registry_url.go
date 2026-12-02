@@ -20,22 +20,39 @@ import (
 // so the path would end up in the query or fragment and every request would
 // miss. Bazel fails there too, later; this says why before any request.
 func validateRegistryURL(raw string) error {
-	shown := urltext.Display(raw)
 	u, err := url.Parse(raw)
 	switch {
 	case err != nil:
-		return fmt.Errorf("registry URL %s is not a valid URL", shown)
+		return &RegistryURLError{URL: raw, Reason: "is not a valid URL"}
 	case u.Scheme == "":
-		return fmt.Errorf("registry URL %s has no scheme -- supported schemes are: http://, https:// and file://", shown)
+		return &RegistryURLError{URL: raw, Reason: "has no scheme -- supported schemes are: http://, https:// and file://"}
 	case u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "file":
-		return fmt.Errorf("registry URL %s: unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://", shown)
+		return &RegistryURLError{URL: raw, colon: true,
+			Reason: "unrecognized registry URL protocol -- supported schemes are: http://, https:// and file://"}
 	case u.Scheme == "file" && (u.Opaque != "" || u.Host != "" || u.Path == ""):
-		return fmt.Errorf("registry URL %s path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?", shown)
+		return &RegistryURLError{URL: raw, Reason: "path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"}
 	case u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#"):
-		return fmt.Errorf("registry URL %s cannot carry a query or fragment: requests append their paths to the registry URL, "+
-			"as Bazel does, so the path would end up in the query or fragment", shown)
+		return &RegistryURLError{URL: raw, Reason: "cannot carry a query or fragment: requests append their paths to the registry URL, " +
+			"as Bazel does, so the path would end up in the query or fragment"}
 	}
 	return nil
+}
+
+// RegistryURLError reports a registry URL that cannot be used, found before
+// any request. URL is the value as given, credentials included; Error shows
+// it without credentials, query or fragment. Reason says what is wrong.
+type RegistryURLError struct {
+	URL    string
+	Reason string
+	colon  bool // Bazel's wording for an unknown scheme reads "URL: reason"
+}
+
+func (e *RegistryURLError) Error() string {
+	sep := " "
+	if e.colon {
+		sep = ": "
+	}
+	return "registry URL " + urltext.Display(e.URL) + sep + e.Reason
 }
 
 // validateOverrideRegistries checks the registry URLs the root module's

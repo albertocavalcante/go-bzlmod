@@ -2,6 +2,8 @@ package gobzlmod
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -83,5 +85,24 @@ func TestRegistryURLWithQueryOrFragmentIsRefused(t *testing.T) {
 	if _, err := NewRegistry([]string{"https://registry.test/base?token=abc"}); err == nil ||
 		err.Error() != "registry URL https://registry.test/base"+registryQueryHelp {
 		t.Errorf("NewRegistry: got %v", err)
+	}
+}
+
+// The error is typed, also through an override's wrapping, and keeps the
+// URL as given.
+func TestRegistryURLErrorIsTyped(t *testing.T) {
+	const registry = "https://user:secret@registry.test/r?token=abc"
+	root := discoveryModule("root", "1.0") + discoveryDep("alpha", "1.0") +
+		`single_version_override(module_name = "alpha", registry = "` + registry + `")` + "\n"
+	_, err := Resolve(context.Background(), ContentSource(root), WithRegistries("http://registry.test"),
+		WithHTTPClient(discoveryHTTPClient(nil, nil)))
+	var urlErr *RegistryURLError
+	if !errors.As(err, &urlErr) || urlErr.URL != registry ||
+		urlErr.Reason != "cannot carry a query or fragment: requests append their paths to the registry URL, "+
+			"as Bazel does, so the path would end up in the query or fragment" {
+		t.Fatalf("got %#v from %v", urlErr, err)
+	}
+	if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "token") {
+		t.Errorf("message shows credentials: %v", err)
 	}
 }
