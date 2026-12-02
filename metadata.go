@@ -18,9 +18,10 @@ import (
 //   - opts: Resolution options containing AllowYankedVersions configuration
 //   - list: The resolution list to update with metadata information
 //
-// The function respects the AllowYankedVersions option:
-//   - If "all" is in the list, no modules are marked as yanked
-//   - If "module@version" is in the list, that specific version is not marked as yanked
+// The function respects the AllowYankedVersions option: a yanked version
+// that "all" or its "module@version" allows keeps Yanked and YankReason and
+// is also marked YankAllowed, so YankedBehavior and Summary.YankedModules
+// leave it out.
 //
 // Error handling follows Bazel's fail-open pattern: if metadata cannot be fetched for a
 // module, that module is silently skipped and resolution continues. This matches

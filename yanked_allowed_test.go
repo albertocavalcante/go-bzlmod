@@ -30,6 +30,19 @@ func TestAllowedYankedVersionStaysMarked(t *testing.T) {
 		t.Fatalf("not allowed: got %v, want a YankedVersionsError for alpha@1.0", err)
 	}
 
+	// Only allowed versions are recorded, as in Bazel's lockfile; a yanked
+	// version kept by a warning is not.
+	warned, err := Resolve(context.Background(), root, append(opts(), WithYankedBehavior(YankedVersionWarn))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := warned.Modules[0]; !m.Yanked || m.YankAllowed || len(warned.Warnings) != 1 {
+		t.Errorf("warned: module %+v, warnings %q; want yanked, not allowed, one warning", m, warned.Warnings)
+	}
+	if warned.ToLockfile().IsYankedVersionAllowed(lockpkg.ModuleKey{Name: "alpha", Version: "1.0"}) {
+		t.Error("warned: the lockfile records alpha@1.0 as allowed")
+	}
+
 	for _, allowed := range []string{"alpha@1.0", "all"} {
 		list, err := Resolve(context.Background(), root, opts(allowed)...)
 		if err != nil {

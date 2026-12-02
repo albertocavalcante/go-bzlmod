@@ -16,11 +16,15 @@ func TestResolutionList_ToLockfile(t *testing.T) {
 		},
 		Modules: []ModuleToResolve{
 			{
-				Name:       "foo",
-				Version:    "1.0.0",
-				Yanked:     true,
-				YankReason: "security issue",
+				Name:        "foo",
+				Version:     "1.0.0",
+				Yanked:      true,
+				YankReason:  "security issue",
+				YankAllowed: true,
 			},
+			// Selected but not allowed (a warning kept it): Bazel records
+			// only allowed yanked versions.
+			{Name: "baz", Version: "1.0.0", Yanked: true, YankReason: "broken"},
 		},
 	}
 
@@ -34,6 +38,9 @@ func TestResolutionList_ToLockfile(t *testing.T) {
 		t.Fatal("missing registry entry should be preserved")
 	}
 	if !lf.IsYankedVersionAllowed(lockpkg.ModuleKey{Name: "foo", Version: "1.0.0"}) {
-		t.Fatal("yanked module should be recorded in lockfile")
+		t.Fatal("allowed yanked module should be recorded in lockfile")
+	}
+	if lf.IsYankedVersionAllowed(lockpkg.ModuleKey{Name: "baz", Version: "1.0.0"}) {
+		t.Fatal("yanked module that was not allowed should not be recorded")
 	}
 }
