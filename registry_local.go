@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -54,16 +55,31 @@ func newLocalRegistry(rootPath string) *localRegistry {
 	}
 }
 
-// fileURLPath extracts the path from a file:// URL.
-// Handles both Unix (file:///path) and Windows (file:///C:/path) formats.
+// fileURLPath extracts the path from a file:// URL, percent-decoded as
+// java.net.URI.getPath decodes it in Bazel, so file:///tmp/my%20registry is
+// "/tmp/my registry". localhost is this machine, and on Windows another host
+// is a UNC share.
 //
 // Examples:
 //
-//	Unix:    file:///tmp/registry      -> /tmp/registry
-//	Windows: file:///C:/Users/registry -> C:/Users/registry
-//	Windows: file:///c:/Users/registry -> c:/Users/registry
-func fileURLPath(url string) string {
-	path := strings.TrimPrefix(url, "file://")
+//	Unix:    file:///tmp/registry          -> /tmp/registry
+//	Any:     file://localhost/tmp/registry -> /tmp/registry
+//	Windows: file:///C:/Users/registry     -> C:/Users/registry
+//	Windows: file://server/share/registry  -> \\server\share\registry
+func fileURLPath(raw string) string {
+	return fileURLPathOn(raw, isWindows)
+}
+
+// fileURLPathOn is fileURLPath for a given platform, so the Windows rules
+// are testable anywhere.
+func fileURLPathOn(raw string, windows bool) string {
+	path := strings.TrimPrefix(raw, "file://")
+	if u, err := url.Parse(raw); err == nil && u.Opaque == "" {
+		if host := fileURLHost(u); host != "" && windows {
+			return `\\` + host + strings.ReplaceAll(pathpkg.Clean(u.Path), "/", `\`)
+		}
+		path = u.Path
+	}
 
 	// Handle Windows paths: file:///C:/path or file:///c:/path -> C:/path
 	// Check for drive letter pattern: /X:/ where X is a letter
@@ -88,7 +104,7 @@ func (r *localRegistry) BaseURL() string {
 
 	// On Windows, ensure we have the leading slash before drive letter
 	// C:/path -> /C:/path for file:///C:/path
-	if runtime.GOOS == "windows" && len(urlPath) >= 2 && isWindowsDriveLetter(urlPath[0]) && urlPath[1] == ':' {
+	if isWindows && len(urlPath) >= 2 && isWindowsDriveLetter(urlPath[0]) && urlPath[1] == ':' {
 		urlPath = "/" + urlPath
 	}
 
@@ -231,8 +247,8 @@ func pathToFileURL(path string) string {
 var _ Registry = (*localRegistry)(nil)
 
 // isFileURL checks if a URL is a file:// URL.
-func isFileURL(url string) bool {
-	return strings.HasPrefix(url, "file://")
+func isFileURL(raw string) bool {
+	return strings.HasPrefix(raw, "file://")
 }
 
 // createRegistryClientWithAllOptionsAndTrace creates a registry client with all optional parameters including logger.
@@ -246,16 +262,16 @@ func isFileURL(url string) bool {
 // every lookup is not found, as in Bazel, whose IndexRegistry.grabFile raises
 // NotFoundException for a missing file (Bazel 9.3.3:
 // https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/IndexRegistry.java#L146).
-func createRegistryClientWithAllOptionsAndTrace(url string, client *http.Client, cache ModuleCache, timeout time.Duration, logger *slog.Logger, trace *registryFileTrace) Registry {
-	if isFileURL(url) {
-		path := fileURLPath(url)
+func createRegistryClientWithAllOptionsAndTrace(raw string, client *http.Client, cache ModuleCache, timeout time.Duration, logger *slog.Logger, trace *registryFileTrace) Registry {
+	if isFileURL(raw) {
+		path := fileURLPath(raw)
 		if _, err := os.Stat(path); logger != nil && os.IsNotExist(err) {
 			logger.Debug("local registry directory does not exist; every lookup in it is not found", "path", path)
 		}
 		// Local registries don't use external cache (they're already local)
 		return newLocalRegistry(path)
 	}
-	return newRegistryClientWithAllOptionsAndTrace(url, client, cache, timeout, logger, trace)
+	return newRegistryClientWithAllOptionsAndTrace(raw, client, cache, timeout, logger, trace)
 }
 
 // readLocalRegistryFile confines reads even when registry entries are symlinks.
