@@ -18,9 +18,10 @@ import (
 //   - opts: Resolution options containing AllowYankedVersions configuration
 //   - list: The resolution list to update with metadata information
 //
-// The function respects the AllowYankedVersions option:
-//   - If "all" is in the list, no modules are marked as yanked
-//   - If "module@version" is in the list, that specific version is not marked as yanked
+// The function respects the AllowYankedVersions option: a yanked version
+// that "all" or its "module@version" allows keeps Yanked and YankReason and
+// is also marked YankAllowed, so YankedBehavior and Summary.YankedModules
+// leave it out.
 //
 // Error handling follows Bazel's fail-open pattern: if metadata cannot be fetched for a
 // module, that module is silently skipped and resolution continues. This matches
@@ -84,12 +85,13 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 
 	for res := range results {
 		if res.yanked {
-			// Check if this specific module@version is allowed
+			// An allowed version stays marked, as Bazel records it among the
+			// selected yanked versions (BazelModuleResolutionFunction.
+			// checkNoYankedVersions, Bazel 9.3.3).
 			moduleKey := list.Modules[res.idx].Name + "@" + list.Modules[res.idx].Version
-			if !allowedYanked["all"] && !allowedYanked[moduleKey] {
-				list.Modules[res.idx].Yanked = true
-				list.Modules[res.idx].YankReason = res.yankReason
-			}
+			list.Modules[res.idx].Yanked = true
+			list.Modules[res.idx].YankReason = res.yankReason
+			list.Modules[res.idx].YankAllowed = allowedYanked["all"] || allowedYanked[moduleKey]
 		}
 		if res.deprecated {
 			list.Modules[res.idx].IsDeprecated = true

@@ -162,8 +162,8 @@ func TestCheckModuleMetadata(t *testing.T) {
 
 		checkModuleMetadata(context.Background(), registry, opts, list)
 
-		if list.Modules[0].Yanked {
-			t.Error("yanked_module@1.0.0 should not be marked as yanked when in AllowYankedVersions")
+		if m := list.Modules[0]; !m.Yanked || !m.YankAllowed || m.YankReason == "" {
+			t.Errorf("yanked_module@1.0.0 in AllowYankedVersions = %+v, want yanked, allowed, with its reason", m)
 		}
 	})
 
@@ -181,8 +181,8 @@ func TestCheckModuleMetadata(t *testing.T) {
 
 		checkModuleMetadata(context.Background(), registry, opts, list)
 
-		if list.Modules[0].Yanked {
-			t.Error("yanked_module@1.0.0 should not be marked as yanked when 'all' is in AllowYankedVersions")
+		if m := list.Modules[0]; !m.Yanked || !m.YankAllowed || m.YankReason == "" {
+			t.Errorf("yanked_module@1.0.0 with 'all' = %+v, want yanked, allowed, with its reason", m)
 		}
 	})
 

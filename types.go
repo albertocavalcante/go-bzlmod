@@ -222,6 +222,11 @@ type ModuleToResolve struct {
 	// Empty if not yanked.
 	YankReason string `json:"yank_reason,omitempty"`
 
+	// YankAllowed marks a yanked version that WithAllowedYankedVersions
+	// allows, as Bazel's --allow_yanked_versions does. Yanked and YankReason
+	// stay set; YankedBehavior and Summary.YankedModules leave it out.
+	YankAllowed bool `json:"yank_allowed,omitempty"`
+
 	// IsDeprecated indicates the module is deprecated.
 	// Check DeprecationReason for details.
 	IsDeprecated bool `json:"deprecated,omitempty"`
@@ -371,7 +376,8 @@ type ResolutionSummary struct {
 	// DevModules is the count of dev-only dependencies.
 	DevModules int `json:"dev_modules"`
 
-	// YankedModules is the count of modules with yanked versions.
+	// YankedModules is the count of modules with yanked versions that are
+	// not allowed (see ModuleToResolve.YankAllowed).
 	YankedModules int `json:"yanked_modules,omitempty"`
 
 	// DeprecatedModules is the count of deprecated modules.

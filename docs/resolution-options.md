@@ -195,7 +195,10 @@ Allow specific yanked versions. Format: `"module@version"` or `"all"` to allow a
 gobzlmod.WithAllowedYankedVersions("protobuf@3.19.0", "rules_go@0.40.0")
 ```
 
-Mirrors Bazel's `--allow_yanked_versions` flag.
+Mirrors Bazel's `--allow_yanked_versions` flag. An allowed version keeps `Yanked` and `YankReason`
+and gains `YankAllowed`, so callers can still report it; `WithYankedBehavior` and
+`Summary.YankedModules` leave it out, and `ToLockfile` records it, as Bazel records selected yanked
+versions it was told to allow.
 
 Reference: [`types.go`](../types.go)
 
