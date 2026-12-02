@@ -1,6 +1,7 @@
 package gobzlmod
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -549,6 +550,9 @@ func (r *registryClient) GetModuleMetadata(ctx context.Context, moduleName strin
 		return nil, err
 	}
 
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, blankMetadataError(moduleName)
+	}
 	var metadata registry.Metadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("parse metadata for %s: %w", moduleName, err)

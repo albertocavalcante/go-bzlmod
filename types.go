@@ -227,6 +227,12 @@ type ModuleToResolve struct {
 	// stay set; YankedBehavior and Summary.YankedModules leave it out.
 	YankAllowed bool `json:"yank_allowed,omitempty"`
 
+	// MetadataError says why the module's metadata.json could not be read
+	// when yanked or deprecated status was checked, which leaves Yanked and
+	// IsDeprecated unknown rather than false. It is empty when the registry
+	// has no metadata.json, which Bazel reads as nothing yanked.
+	MetadataError string `json:"metadata_error,omitempty"`
+
 	// IsDeprecated indicates the module is deprecated.
 	// Check DeprecationReason for details.
 	IsDeprecated bool `json:"deprecated,omitempty"`

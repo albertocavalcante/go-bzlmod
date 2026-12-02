@@ -121,8 +121,12 @@ Defaults exclude root dev dependencies, omit implicit Bazel tools unless a Bazel
 and leave yank/deprecation checks off. Transitive dev dependencies are always excluded.
 `DefaultOptions()` is an optional bundle enabling yank warnings, deprecation warnings and a
 15-second request timeout; these are library defaults, not an exact copy of Bazel defaults.
-Yank metadata fetch failures follow Bazel's fail-open behavior. For strict policy, account for that
-limitation. Allowed yanked versions can be configured with `WithAllowedYankedVersions`.
+Yank metadata fetch failures follow Bazel's fail-open behavior: a registry without a module's
+`metadata.json`, or with a blank one, yanks nothing, and one whose `metadata.json` cannot be read or
+parsed leaves that module unchecked, with `ModuleToResolve.MetadataError` set and Bazel's "Could not
+read metadata file" warning in `Warnings`. Unlike Bazel, a `yanked_versions` key that is not a valid
+version is tolerated. For strict policy, check `MetadataError`. Allowed yanked versions can be
+configured with `WithAllowedYankedVersions`.
 
 Direct-dependency checks compare effective root edges after overrides against selection results.
 `DirectDepsWarn` adds warnings; `DirectDepsError` returns `DirectDepsMismatchError`.
