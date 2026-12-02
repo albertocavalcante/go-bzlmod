@@ -50,7 +50,7 @@ for _, chain := range chains {
 
 Reference: [`graph/query.go:246-260`](../graph/query.go#L246-L260)
 
-### Path / AllPaths / AllPathsLimit
+### Path / AllPaths / AllPathsLimit / ShortestPaths
 
 Find dependency paths between modules:
 
@@ -66,10 +66,18 @@ path := g.Path(from, to)
 // All paths (exponential in shared dependencies; unbounded)
 paths := g.AllPaths(from, to)
 
-// At most 100 simple paths, shortest first, then in lexical order of their
-// module keys; complete is false when more exist
+// At most 100 simple paths, shortest first; complete is false when more
+// exist
 paths, complete := g.AllPathsLimit(from, to, 100)
+
+// At most 100 of the shortest paths; a limit below 1 returns them all
+paths, complete = g.ShortestPaths(from, to, 100)
 ```
+
+Both bounded queries order paths of one length lexically by their modules:
+by name, then by Bazel's version order, so `x@1.9` comes before `x@1.10`,
+then by the literal version for versions Bazel compares equal (`1.0+a` and
+`1.0+b`). A limit keeps the first paths in that order.
 
 `AllPathsLimit` finds each path with a bounded number of breadth-first searches
 (Yen's k-shortest-paths algorithm), so prefer it for user-facing queries: a
