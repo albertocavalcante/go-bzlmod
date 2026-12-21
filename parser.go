@@ -75,7 +75,9 @@ func ParseModuleContent(content string) (*ModuleInfo, error) {
 // declare itself, so use ParseModuleContent for those.
 //
 // All other rules are those of ParseModuleContent, including that module() is
-// called at most once and before any other directive.
+// called at most once and before any other directive. Calls this package does
+// not know are ignored, so a misspelled module() reads as a root without one,
+// where Bazel reports an undefined name.
 func ParseRootModuleContent(content string) (*ModuleInfo, error) {
 	return parseModuleContent("MODULE.bazel", []byte(content), false, "")
 }

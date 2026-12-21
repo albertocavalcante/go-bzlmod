@@ -73,7 +73,9 @@ Use `ParseRootModuleContent` for a user's own root `MODULE.bazel`: Bazel lets a 
 
 `FileSource` and `ContentSource` resolve a root as Bazel reads it, with or without `module()`. An empty or
 whitespace-only root therefore resolves to an empty graph instead of failing. `ParseModuleFile` and the
-MODULE.bazel of a `local_path_override` target still require `module()`.
+MODULE.bazel of a `local_path_override` target still require `module()`. Unknown calls are ignored, so a
+misspelled `module()` in a root is not reported; Bazel reports it as an undefined name.
+
 Low-level AST and label packages now live in
 [`go-bzlmod-ast`](https://github.com/albertocavalcante/go-bzlmod-ast), not under this module's import path.
 

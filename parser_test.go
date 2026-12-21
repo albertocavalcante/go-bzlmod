@@ -711,6 +711,17 @@ func containsAt(s, substr string) bool {
 }
 
 func TestParseRootModuleContent(t *testing.T) {
+	// Known limit, documented on the function: unknown calls are ignored.
+	t.Run("misspelled module is not reported", func(t *testing.T) {
+		got, err := ParseRootModuleContent(`modul(name = "root", version = "1.0.0")`)
+		if err != nil {
+			t.Fatalf("ParseRootModuleContent() error = %v", err)
+		}
+		if got.Name != "" {
+			t.Errorf("Name = %q; want empty", got.Name)
+		}
+	})
+
 	t.Run("dependencies only", func(t *testing.T) {
 		got, err := ParseRootModuleContent(`
 bazel_dep(name = "alpha", version = "1.0.0")
