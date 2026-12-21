@@ -51,24 +51,23 @@ func resolveTopLevelConstants(f *build.File) {
 			}
 			// Not a constant: what it computes may still use some, as in
 			// ext = use_extension("//:e.bzl", "e", dev_dependency = DEV).
-			resolveIn(&assign.RHS, constants)
+			assign.RHS = resolveIn(assign.RHS, constants)
 			continue
 		}
-		resolveIn(&f.Stmt[i], constants)
+		f.Stmt[i] = resolveIn(f.Stmt[i], constants)
 	}
 }
 
-// resolveIn replaces, inside the expression in slot, every part that evaluates
+// resolveIn replaces, inside the expression e, every part that evaluates
 // to a literal by that literal, positional and keyword arguments alike. What it
 // leaves alone is where a name is not a value: the callee of a call, the
 // receiver of a method or attribute, the name of a keyword argument and the
 // variables of a comprehension.
-func resolveIn(slot *build.Expr, constants map[string]build.Expr) {
-	if value := evalLiteral(*slot, constants); value != nil {
-		*slot = atUse(value, *slot)
-		return
+func resolveIn(e build.Expr, constants map[string]build.Expr) build.Expr {
+	if value := evalLiteral(e, constants); value != nil {
+		return atUse(value, e)
 	}
-	parent := *slot
+	parent := e
 	build.WalkOnce(parent, func(child *build.Expr) {
 		switch p := parent.(type) {
 		case *build.CallExpr:
@@ -86,8 +85,9 @@ func resolveIn(slot *build.Expr, constants map[string]build.Expr) {
 				return
 			}
 		}
-		resolveIn(child, constants)
+		*child = resolveIn(*child, constants)
 	})
+	return parent
 }
 
 // hasStatementBazelRejects reports whether f has a statement that Bazel's
