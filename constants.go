@@ -13,6 +13,10 @@ import (
 // from making the parser build a huge one by repeated doubling.
 const maxConstantLen = 4096
 
+// maxIntegerTokenLen bounds the written form of an integer treated as a
+// constant. An int64 needs 20 characters; the rest is room for 0x and zeros.
+const maxIntegerTokenLen = 64
+
 // resolveTopLevelConstants replaces, in the arguments of the statements of f,
 // every part that Bazel would evaluate to a literal by that literal. A
 // MODULE.bazel is Starlark, so after
@@ -177,14 +181,21 @@ func atUse(value, use build.Expr) build.Expr {
 }
 
 // isConstant reports whether the value of a name may replace the name: a
-// literal that is neither a list (which can change after it is bound) nor a
-// string longer than maxConstantLen.
+// literal that is neither a list (which can change after it is bound), nor a
+// string longer than maxConstantLen, nor an integer written with more than
+// maxIntegerTokenLen characters.
 func (r *resolver) isConstant(e build.Expr) bool {
 	switch e := e.(type) {
 	case *build.ListExpr:
 		return false
 	case *build.StringExpr:
 		return len(e.Value) <= maxConstantLen
+	case *build.LiteralExpr:
+		return len(e.Token) <= maxIntegerTokenLen
+	case *build.UnaryExpr:
+		if lit, ok := e.X.(*build.LiteralExpr); ok && len(lit.Token) > maxIntegerTokenLen {
+			return false
+		}
 	}
 	return r.isLiteral(e)
 }
@@ -266,10 +277,16 @@ func (r *resolver) charge(n int) bool {
 	return true
 }
 
-// textLen is the length of the string a literal holds, and 0 for the others.
+// textLen is the length of the text a literal holds or is written with, and 0
+// for the others.
 func textLen(e build.Expr) int {
-	if s, ok := e.(*build.StringExpr); ok {
-		return len(s.Value)
+	switch e := e.(type) {
+	case *build.StringExpr:
+		return len(e.Value)
+	case *build.LiteralExpr:
+		return len(e.Token)
+	case *build.UnaryExpr:
+		return 1 + textLen(e.X)
 	}
 	return 0
 }
@@ -296,6 +313,9 @@ func literalText(e build.Expr) (string, bool) {
 	case *build.StringExpr:
 		return e.Value, len(e.Value) <= maxConstantLen
 	case *build.LiteralExpr:
+		if len(e.Token) > maxIntegerTokenLen {
+			return "", false
+		}
 		if strings.Contains(e.Token, "_") || (len(e.Token) > 1 && e.Token[0] == '0' && e.Token[1] >= '0' && e.Token[1] <= '9') {
 			return "", false
 		}

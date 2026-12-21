@@ -157,7 +157,7 @@ func includeShape(call *build.CallExpr) (dev, ok bool) {
 	if n := len(call.List); n == 0 || n > 2 {
 		return false, false
 	}
-	if _, isString := call.List[0].(*build.StringExpr); !isString {
+	if _, isString := unparen(call.List[0]).(*build.StringExpr); !isString {
 		return false, false
 	}
 	if len(call.List) == 1 {
@@ -168,7 +168,7 @@ func includeShape(call *build.CallExpr) (dev, ok bool) {
 		return false, false
 	}
 	name, nameOK := kw.LHS.(*build.Ident)
-	value, valueOK := kw.RHS.(*build.Ident)
+	value, valueOK := unparen(kw.RHS).(*build.Ident)
 	if !nameOK || !valueOK || name.Name != attributeDevDependency || (value.Name != literalTrue && value.Name != literalFalse) {
 		return false, false
 	}
@@ -268,4 +268,16 @@ func directiveMentions(e build.Expr) int {
 		n++
 	})
 	return n
+}
+
+// unparen returns e without the parentheses around it, which Bazel's syntax
+// check does not see.
+func unparen(e build.Expr) build.Expr {
+	for {
+		p, ok := e.(*build.ParenExpr)
+		if !ok {
+			return e
+		}
+		e = p.X
+	}
 }

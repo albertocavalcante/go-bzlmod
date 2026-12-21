@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -503,11 +504,28 @@ func TestResolutionOutputIsBounded(t *testing.T) {
 		t.Errorf("repeated use made %d bytes", n)
 	}
 
+	// A long integer is bounded like a long string.
+	for _, sign := range []string{"", "-"} {
+		digits := sign + strings.Repeat("9", 300_000)
+		b.Reset()
+		fmt.Fprintf(&b, "N = %s\n", digits)
+		for range 1000 {
+			b.WriteString("bazel_dep(name = 'a', version = N, max_compatibility_level = N)\n")
+		}
+		f, err := ResolvedSyntax("MODULE.bazel", []byte(b.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(build.Format(f)), "9"); n > 2*maxResolvedBytes+300_000 {
+			t.Errorf("integer %q: %d digits in the resolved file", sign, n)
+		}
+	}
+
 	// The time is compared with the same file with a short N, so that a busy
 	// machine does not fail the test.
-	run := func(expr string, n int) time.Duration {
+	run := func(expr string, literal func(int) string, n int) time.Duration {
 		var b strings.Builder
-		fmt.Fprintf(&b, "N = %q\n", strings.Repeat("x", n))
+		fmt.Fprintf(&b, "N = %s\n", literal(n))
 		for range 20_000 {
 			b.WriteString("bazel_dep(name = 'a', version = " + expr + ")\n")
 		}
@@ -517,10 +535,18 @@ func TestResolutionOutputIsBounded(t *testing.T) {
 		}
 		return time.Since(start)
 	}
-	for _, expr := range []string{`"{}".format(N)`, `"%s" % N`} {
-		short, long := run(expr, 10), run(expr, 300_000)
+	text := func(n int) string { return strconv.Quote(strings.Repeat("x", n)) }
+	integer := func(n int) string { return strings.Repeat("9", n) }
+	negative := func(n int) string { return "-" + strings.Repeat("9", n) }
+	for _, tc := range []struct {
+		expr    string
+		literal func(int) string
+	}{
+		{`"{}".format(N)`, text}, {`"%s" % N`, text}, {`"%s" % N`, integer}, {`"%s" % N`, negative}, {`"%d" % N`, integer},
+	} {
+		short, long := run(tc.expr, tc.literal, 10), run(tc.expr, tc.literal, 300_000)
 		if long > 3*short+time.Second {
-			t.Errorf("%s repeated took %v with a long N, %v with a short one", expr, long, short)
+			t.Errorf("%s repeated took %v with a long N, %v with a short one", tc.expr, long, short)
 		}
 	}
 }
