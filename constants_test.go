@@ -561,3 +561,13 @@ func resolvedText(f *build.File) string {
 	})
 	return b.String()
 }
+
+func TestRegistryConstantResolutionUsesOneBudget(t *testing.T) {
+	src := "module(name = 'm')\nV = '" + strings.Repeat("1", 2000) + "'\n" +
+		strings.Repeat("bazel_dep(name = 'a', version = V)\n", 600)
+	_, err := ParseRegistryModuleContent(src, "1")
+	var unsupported *UnsupportedInputError
+	if !errors.As(err, &unsupported) || unsupported.Attribute != "version" {
+		t.Fatalf("err = %v, want unresolved version after the constant budget is exhausted", err)
+	}
+}

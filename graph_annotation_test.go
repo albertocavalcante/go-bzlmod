@@ -76,3 +76,46 @@ func TestResolveGraphRequestsKeepDeclaredVersionUnderOverride(t *testing.T) {
 		t.Errorf("alpha@2.0 = %+v, want RequestedVersions %v", alpha, want)
 	}
 }
+
+func TestResolveGraphDistinguishesProdAndDevVersions(t *testing.T) {
+	files := map[string]string{
+		"/modules/alpha/1.0/MODULE.bazel": discoveryModule("alpha", "1.0"),
+		"/modules/alpha/2.0/MODULE.bazel": discoveryModule("alpha", "2.0"),
+	}
+	root := discoveryModule("root", "1.0") +
+		"bazel_dep(name = 'alpha', version = '1.0', repo_name = 'alpha_prod')\n" +
+		"bazel_dep(name = 'alpha', version = '2.0', repo_name = 'alpha_dev', dev_dependency = True)\n" +
+		"multiple_version_override(module_name = 'alpha', versions = ['1.0', '2.0'])\n"
+	result, err := Resolve(context.Background(), ContentSource(root), WithDevDeps(),
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootKey := graph.ModuleKey{Name: "root", Version: "1.0"}
+	for _, m := range result.Modules {
+		wantDev := m.Version == "2.0"
+		node := result.Graph.Get(graph.ModuleKey{Name: m.Name, Version: m.Version})
+		if m.DevDependency != wantDev || node == nil || node.DevDependency != wantDev || node.RequestedVersions[rootKey] != m.Version {
+			t.Errorf("module %+v, node %+v: want dev=%v and request=%s", m, node, wantDev, m.Version)
+		}
+	}
+	if len(result.Modules) != 2 {
+		t.Fatalf("modules = %+v, want both versions", result.Modules)
+	}
+}
+
+func TestRegistryTargetIncludesDependencyKeys(t *testing.T) {
+	files := map[string]string{
+		"/modules/alpha/1.0/MODULE.bazel": discoveryModule("alpha", "1.0") + discoveryDep("beta", "2"),
+		"/modules/beta/2/MODULE.bazel":    discoveryModule("beta", "2"),
+	}
+	result, err := Resolve(context.Background(), RegistrySource{Name: "alpha", Version: "1.0"},
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := result.Module("alpha")
+	if target == nil || !slices.Equal(target.DependencyKeys, []string{"beta@2"}) {
+		t.Fatalf("target = %+v, want dependency key beta@2", target)
+	}
+}

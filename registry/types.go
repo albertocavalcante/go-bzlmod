@@ -219,10 +219,12 @@ func (m *Metadata) IsDeprecated() bool {
 	return m.Deprecated != ""
 }
 
-// HasVersion returns true if the given version exists in the registry.
+// HasVersion returns true if the given version exists in the registry,
+// comparing coordinates without build metadata.
 func (m *Metadata) HasVersion(version string) bool {
+	want := NormalizeVersion(version)
 	for _, v := range m.Versions {
-		if v == version {
+		if NormalizeVersion(v) == want {
 			return true
 		}
 	}

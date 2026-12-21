@@ -812,8 +812,16 @@ func BenchmarkResolveFromContent_Complex(b *testing.B) {
 			fmt.Fprint(w, `module(name = "dep2", version = "1.0.0")
 			bazel_dep(name = "shared1", version = "1.1.0")
 			bazel_dep(name = "shared3", version = "1.0.0")`)
+		case "/modules/shared1/1.0.0/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "shared1", version = "1.0.0")`)
+		case "/modules/shared1/1.1.0/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "shared1", version = "1.1.0")`)
+		case "/modules/shared2/1.0.0/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "shared2", version = "1.0.0")`)
+		case "/modules/shared3/1.0.0/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "shared3", version = "1.0.0")`)
 		default:
-			fmt.Fprint(w, `module(name = "default", version = "1.0.0")`)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer server.Close()
@@ -822,15 +830,20 @@ func BenchmarkResolveFromContent_Complex(b *testing.B) {
 	bazel_dep(name = "dep1", version = "1.0.0")
 	bazel_dep(name = "dep2", version = "1.0.0")`
 
-	b.ResetTimer()
+	b.ReportAllocs()
+	var result *ResolutionList
 	for b.Loop() {
-		_, err := ResolveContent(context.Background(), content, ResolutionOptions{
+		var err error
+		result, err = ResolveContent(context.Background(), content, ResolutionOptions{
 			Registries:     []string{server.URL},
 			IncludeDevDeps: false,
 		})
 		if err != nil {
 			b.Fatalf("ResolveContent() error = %v", err)
 		}
+	}
+	if selected := result.Module("shared1"); selected == nil || selected.Version != "1.1.0" || len(result.Modules) != 5 {
+		b.Fatalf("invalid resolution: %+v", result.Modules)
 	}
 }
 

@@ -88,61 +88,41 @@ func (d *ResolutionDiff) TotalChanges() int {
 //   - Upgraded: modules where new version > old version
 //   - Downgraded: modules where new version < old version
 //
-// Results are sorted alphabetically by module name for consistent output.
+// Multiple selected versions of a module are tracked independently. Unchanged
+// coordinates are matched first, then remaining old and new versions are paired
+// in ascending version order. Unpaired coordinates are additions or removals.
+// Results are sorted by module name and then by version.
 func DiffResolutions(oldList, newList *ResolutionList) *ResolutionDiff {
 	diff := &ResolutionDiff{}
 
-	// Build lookup maps for O(1) comparison
-	oldModules := make(map[string]string) // name -> version
-	newModules := make(map[string]string)
+	oldModules := versionsByModule(oldList)
+	newModules := versionsByModule(newList)
 
-	if oldList != nil {
-		for _, m := range oldList.Modules {
-			oldModules[m.Name] = m.Version
-		}
-	}
-
-	if newList != nil {
-		for _, m := range newList.Modules {
-			newModules[m.Name] = m.Version
-		}
-	}
-
-	// Find added and upgraded/downgraded
-	for name, newVersion := range newModules {
-		oldVersion, existedBefore := oldModules[name]
-		if !existedBefore {
-			diff.Added = append(diff.Added, ModuleChange{
-				Name:    name,
-				Version: newVersion,
-			})
-		} else if oldVersion != newVersion {
-			cmpResult := version.Compare(newVersion, oldVersion)
-			if cmpResult > 0 {
-				diff.Upgraded = append(diff.Upgraded, ModuleUpgrade{
-					Name:       name,
-					OldVersion: oldVersion,
-					NewVersion: newVersion,
-				})
-			} else if cmpResult < 0 {
-				diff.Downgraded = append(diff.Downgraded, ModuleUpgrade{
-					Name:       name,
-					OldVersion: oldVersion,
-					NewVersion: newVersion,
-				})
+	for name, newVersions := range newModules {
+		oldOnly, newOnly := unmatchedVersions(oldModules[name], newVersions)
+		// Match unchanged coordinates first, then pair remaining versions
+		// in ascending order.
+		paired := min(len(oldOnly), len(newOnly))
+		for i := range paired {
+			change := ModuleUpgrade{Name: name, OldVersion: oldOnly[i], NewVersion: newOnly[i]}
+			if version.Compare(change.NewVersion, change.OldVersion) > 0 {
+				diff.Upgraded = append(diff.Upgraded, change)
+			} else {
+				diff.Downgraded = append(diff.Downgraded, change)
 			}
-			// cmpResult == 0 means versions are equal (shouldn't happen if strings differ,
-			// but handle it gracefully by not including in diff)
+		}
+		for _, v := range oldOnly[paired:] {
+			diff.Removed = append(diff.Removed, ModuleChange{Name: name, Version: v})
+		}
+		for _, v := range newOnly[paired:] {
+			diff.Added = append(diff.Added, ModuleChange{Name: name, Version: v})
 		}
 	}
-
-	// Find removed
-	for name, oldVersion := range oldModules {
-		if _, existsNow := newModules[name]; !existsNow {
-			diff.Removed = append(diff.Removed, ModuleChange{
-				Name:    name,
-				Version: oldVersion,
-			})
+	for name, oldVersions := range oldModules {
+		if _, exists := newModules[name]; !exists {
+			for _, v := range oldVersions {
+				diff.Removed = append(diff.Removed, ModuleChange{Name: name, Version: v})
+			}
 		}
 	}
 
@@ -155,16 +135,64 @@ func DiffResolutions(oldList, newList *ResolutionList) *ResolutionDiff {
 	return diff
 }
 
-// sortModuleChanges sorts a slice of ModuleChange by name.
+// versionsByModule groups all versions, including multiple-version overrides.
+func versionsByModule(list *ResolutionList) map[string][]string {
+	modules := make(map[string][]string)
+	if list == nil {
+		return modules
+	}
+	for _, m := range list.Modules {
+		modules[m.Name] = append(modules[m.Name], m.Version)
+	}
+	for name, versions := range modules {
+		slices.SortFunc(versions, func(a, b string) int {
+			if c := version.Compare(a, b); c != 0 {
+				return c
+			}
+			return cmp.Compare(a, b)
+		})
+		modules[name] = slices.CompactFunc(versions, func(a, b string) bool {
+			return version.Compare(a, b) == 0
+		})
+	}
+	return modules
+}
+
+// unmatchedVersions removes equal coordinates from two sorted version sets.
+func unmatchedVersions(old, newVersions []string) (oldOnly, newOnly []string) {
+	i, j := 0, 0
+	for i < len(old) && j < len(newVersions) {
+		switch c := version.Compare(old[i], newVersions[j]); {
+		case c < 0:
+			oldOnly = append(oldOnly, old[i])
+			i++
+		case c > 0:
+			newOnly = append(newOnly, newVersions[j])
+			j++
+		default:
+			i++
+			j++
+		}
+	}
+	return append(oldOnly, old[i:]...), append(newOnly, newVersions[j:]...)
+}
+
+// sortModuleChanges sorts a slice of ModuleChange by name and version.
 func sortModuleChanges(changes []ModuleChange) {
 	slices.SortFunc(changes, func(a, b ModuleChange) int {
-		return cmp.Compare(a.Name, b.Name)
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return version.Compare(a.Version, b.Version)
 	})
 }
 
-// sortModuleUpgrades sorts a slice of ModuleUpgrade by name.
+// sortModuleUpgrades sorts a slice of ModuleUpgrade by name and old version.
 func sortModuleUpgrades(upgrades []ModuleUpgrade) {
 	slices.SortFunc(upgrades, func(a, b ModuleUpgrade) int {
-		return cmp.Compare(a.Name, b.Name)
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return version.Compare(a.OldVersion, b.OldVersion)
 	})
 }

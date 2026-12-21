@@ -143,7 +143,8 @@ type GraphStats struct {
 	// TransitiveDependencies is the number of transitive dependencies.
 	TransitiveDependencies int
 
-	// MaxDepth is the maximum depth of the dependency tree.
+	// MaxDepth is the longest root-to-node path length in an acyclic graph.
+	// In a cyclic graph it is a cycle-safe depth-first traversal estimate.
 	MaxDepth int
 
 	// DevDependencies is the number of dev-only dependencies.

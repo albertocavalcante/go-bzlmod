@@ -360,3 +360,24 @@ func BenchmarkDiffResolutions(b *testing.B) {
 		_ = DiffResolutions(old, new)
 	}
 }
+
+func TestDiffResolutionsMultipleVersions(t *testing.T) {
+	oldList := &ResolutionList{Modules: []ModuleToResolve{
+		{Name: "alpha", Version: "2"},
+		{Name: "alpha", Version: "1"},
+		{Name: "beta", Version: "1"},
+		{Name: "beta", Version: "2"},
+	}}
+	newList := &ResolutionList{Modules: []ModuleToResolve{
+		{Name: "alpha", Version: "3"},
+		{Name: "alpha", Version: "2"},
+		{Name: "alpha", Version: "4"},
+		{Name: "beta", Version: "2"},
+	}}
+	diff := DiffResolutions(oldList, newList)
+	if !slices.Equal(diff.Upgraded, []ModuleUpgrade{{Name: "alpha", OldVersion: "1", NewVersion: "3"}}) ||
+		!slices.Equal(diff.Added, []ModuleChange{{Name: "alpha", Version: "4"}}) ||
+		!slices.Equal(diff.Removed, []ModuleChange{{Name: "beta", Version: "1"}}) || len(diff.Downgraded) != 0 {
+		t.Fatalf("unexpected diff: %+v", diff)
+	}
+}

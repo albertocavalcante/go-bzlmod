@@ -1,10 +1,19 @@
 # go-bzlmod
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/albertocavalcante/go-bzlmod.svg)](https://pkg.go.dev/github.com/albertocavalcante/go-bzlmod)
+[![CI](https://github.com/albertocavalcante/go-bzlmod/actions/workflows/ci.yml/badge.svg)](https://github.com/albertocavalcante/go-bzlmod/actions/workflows/ci.yml)
 
-A Go library for inspecting `MODULE.bazel` files and resolving registry module dependencies.
-It discovers transitive requirements, applies version selection and root overrides, and builds a
-queryable dependency graph without running Bazel.
+Inspect `MODULE.bazel` files, resolve Bazel module dependencies and query the resulting graph from Go.
+Use it in dependency analysis tools, registry clients, version comparison and automated policy checks
+without starting Bazel.
+
+| Task                                                   | API                                               |
+| ------------------------------------------------------ | ------------------------------------------------- |
+| Extract declared dependencies from a module file       | `ParseModuleFile`, `ParseRootModuleContent`       |
+| Resolve transitive dependencies and overrides          | `Resolve` with a file, content or registry source |
+| Find dependency paths, dependents or export a graph    | `result.Graph`                                    |
+| Compare two resolutions                                | `DiffResolutions`                                 |
+| Capture accessed registry files in a lockfile snapshot | `WithRegistryTrace`, `result.ToLockfile`          |
 
 This is a **static resolver**, with a defined subset of Bazel behavior. It does not evaluate
 Starlark or module extensions, fetch source archives, or perform a Bazel build. Full Bazel parity
@@ -24,7 +33,9 @@ No sibling checkout or local `replace` is required. Development tools and E2E de
 separate modules and are not runtime dependencies. For unreleased changes on the default branch,
 use `@main` instead of `@latest`.
 
-## Resolve a module file
+## Quick start
+
+### Resolve a module file
 
 ```go
 package main
@@ -36,6 +47,7 @@ import (
     "time"
 
     gobzlmod "github.com/albertocavalcante/go-bzlmod"
+    "github.com/albertocavalcante/go-bzlmod/graph"
 )
 
 func main() {
@@ -52,10 +64,18 @@ func main() {
     for _, module := range result.Modules {
         fmt.Printf("%s@%s (depth %d)\n", module.Name, module.Version, module.Depth)
     }
+
+    // Show one shortest path from the root to rules_go, when present.
+    if module := result.Module("rules_go"); module != nil {
+        key := graph.ModuleKey{Name: module.Name, Version: module.Version}
+        fmt.Println(result.Graph.Path(result.Graph.Root, key))
+    }
 }
 ```
 
-Three input types use the same `Resolve` API:
+### Choose an input source
+
+All three input types use the same `Resolve` API.
 
 | Source                                                | Result                                                                                                |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -67,40 +87,65 @@ Three input types use the same `Resolve` API:
 an array position. Multiple-version and unused-module views can contain several versions of one
 name; use the graph's module keys for version-specific queries.
 
-Use `ParseModuleContent` or `ParseModuleFile` to extract declarations without registry resolution.
-Use `ParseRootModuleContent` for a user's own root `MODULE.bazel`: Bazel lets a root omit `module()`, and
-`Name` and `Version` are then empty. `ParseModuleContent` still rejects a missing `module()`.
-Use `ParseRegistryModuleContent` when the module comes from a registry and its version is known: that version
-is authoritative, so a computed `module(version = ...)` is not an obstacle.
+For most graph operations, prefer exact `graph.ModuleKey` values. `Path` finds one shortest path,
+`ShortestPaths` and `AllPathsLimit` cap path enumeration with a positive limit, and `ToJSON` and `ToDOT` export the graph.
+See the [graph API](docs/graph-api.md) for other traversal methods and their cost.
 
-A MODULE.bazel is Starlark, and the parser reads it without evaluating it. A name bound once at the top level to a
-literal (a string, integer, `True`, `False`, `None`, a concatenation of strings, or a `"{}".format(...)` or `%` of
-them; strings are capped at 4 KiB) is replaced by that literal where a directive uses it. A name bound to a list is
-not, because a list can change after it is bound; a list written in the call itself is read. Anything else that is
-computed, such as a loop that declares dependencies, is an `UnsupportedInputError` that names the directive, the
-line and column, and the included file when the construct is in one; a value is never guessed. For a module from a
-registry, a comprehension that declares only dev dependencies and overrides is ignored, as Bazel ignores both there.
+### Parse declarations without registry IO
 
-`ResolvedSyntax` returns the syntax tree with that resolution applied to every argument of every top-level statement
-(use_repo and register_toolchains arguments, use_extension keywords and tag attributes included), for a reader of the
-tree such as go-bzlmod-ast's `ParseSyntax`. What is still computed after it is the reader's to report.
+```go
+info, err := gobzlmod.ParseRootModuleContent(`
+VERSION = "1.7.1"
+module(name = "example", version = "1.0.0")
+bazel_dep(name = "bazel_skylib", version = VERSION)
+`)
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(info.Dependencies[0].Name, info.Dependencies[0].Version)
+// bazel_skylib 1.7.1
+```
 
-`FileSource` and `ContentSource` resolve a root as Bazel reads it, with or without `module()`. An empty or
-whitespace-only root therefore resolves to an empty graph instead of failing. `ParseModuleFile` and the
-MODULE.bazel of a `local_path_override` target still require `module()`. Unknown calls are ignored, so a
-misspelled `module()` in a root is not reported; Bazel reports it as an undefined name.
+Choose an extractor based on the input.
 
-Low-level AST and label packages now live in
-[`go-bzlmod-ast`](https://github.com/albertocavalcante/go-bzlmod-ast), not under this module's import path.
+| Function                                   | Input                                                                                 |
+| ------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `ParseRootModuleContent`                   | Root content, including empty files or roots that omit `module()`                     |
+| `ParseModuleFile`, `ParseModuleContent`    | A module file or content that declares `module()`                                     |
+| `ParseRegistryModuleContent`               | Registry module content with an authoritative version from its coordinate             |
+| `ResolvedSyntax`, `ResolvedRegistrySyntax` | Syntax tree with supported top-level constant bindings applied to directive arguments |
+
+`FileSource` and `ContentSource` also accept empty roots and roots without `module()`.
+A `local_path_override` target requires `module()`.
+
+#### Static expressions
+
+The parser extracts declarations and resolves earlier, single top-level bindings to literal values
+such as strings, integers, `True`, `False` and `None`. It also supports string concatenation and
+limited literal `.format(...)` and `%` expressions, with strings capped at 4 KiB. Explicit list
+literals in calls are supported. Mutable list bindings and unsupported computed selecting inputs,
+such as loops that declare dependencies, produce `UnsupportedInputError` with source positions and
+included-file context when applicable. Registry modules ignore dev-only declarations and overrides,
+including a comprehension that declares only those.
+
+The syntax APIs expose resolved arguments of top-level statements (including extension and toolchain
+declarations) to downstream syntax readers. Remaining computed expressions are left in the tree.
+Low-level AST and label packages live in [go-bzlmod-ast](https://github.com/albertocavalcante/go-bzlmod-ast).
 
 ## Resolution behavior
 
-Discovery fetches required `MODULE.bazel` files, including eligible nodep constraints. Missing
-required dependencies fail resolution. A nodep requirement participates only once its module name
-is reachable through an ordinary dependency; it does not introduce that name on its own.
-Selection chooses the highest requested version within each selection group, applies overrides,
-and prunes unreachable modules. Ambiguous compatibility choices are tried lazily in deterministic
-order; selection honors context cancellation.
+```mermaid
+flowchart LR
+    A[File, content or registry source] --> B[Discover requirements]
+    R[(Registry and local modules)] --> B
+    B --> C[Select versions and apply overrides]
+    C --> D[Prune and assemble dependency graph]
+```
+
+Discovery reads required `MODULE.bazel` files, including eligible nodep constraints. A nodep requirement
+participates once its module name is reachable through an ordinary dependency. Missing required dependencies
+fail resolution. Selection chooses the highest requested version within each selection group and tries
+ambiguous compatibility choices lazily in deterministic order, honoring context cancellation.
 
 | Capability                                                          | Support                                                                                                   |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -116,10 +161,10 @@ order; selection honors context cancellation.
 | Compatibility levels                                                | Legacy behavior without a Bazel version; ignored for the 8.6 branch and 9.1+, retained in the 9.0 branch  |
 | Graph queries                                                       | `result.Graph`, with module keys, paths, reverse dependencies and explanations                            |
 
-The extractor accepts unrelated extension declarations, so successful parsing is not proof that
-Bazel would accept or evaluate the complete file. Unsupported static selecting inputs expose
-`UnsupportedInputError`; use `errors.Is(err, errors.ErrUnsupported)` to classify them.
-Patches and source-rule evaluation are not performed. Error messages show registry URLs without
+The extractor permits unrelated extension declarations and ignores unknown calls. It can accept a file
+that Bazel rejects (for example, a misspelled `module()` in a root). Unsupported static selecting inputs
+expose `UnsupportedInputError`. Use `errors.Is(err, errors.ErrUnsupported)` to classify them.
+Patches and source-rule evaluation are outside the supported resolution scope. Error messages show registry URLs without
 their userinfo, query or fragment, which can hold credentials or tokens; `RegistryError.URL`
 keeps the URL as requested.
 
@@ -155,8 +200,7 @@ Direct-dependency checks compare effective root edges after overrides against se
 Progress callbacks receive balanced resolution and attempted-module-fetch start/end events,
 including failures. They must be thread-safe and return quickly.
 
-These reserved options now fail explicitly **before resolution IO**, rather than silently doing
-nothing:
+These reserved options accept only the values below. Other values return an error **before resolution IO**.
 
 | Option                 | Accepted value                                                          |
 | ---------------------- | ----------------------------------------------------------------------- |
@@ -205,11 +249,42 @@ GO_BZLMOD_E2E_BCR_PATH=/path/to/bazel-central-registry \
 go test -race -count=1 -timeout=5m -run TestE2E_BCRCorpus ./...
 ```
 
-The pinned 990-module snapshot currently yields **954 resolutions, 25 asserted unsupported inputs,
-0 unexpected failures and 11 documented monorepo skips**. This measures static resolution, not
-full Bazel parity. The harness rejects dirty, wrong-revision or incomplete sparse checkouts.
+The [recorded validation of the pinned 990-module snapshot](docs/BAZEL_PARITY_STATUS.md) yielded
+**954 resolutions, 25 asserted unsupported inputs, 0 unexpected failures and 11 documented monorepo
+skips**. It measured static resolution against that snapshot. The harness rejects dirty, wrong-revision
+or incomplete sparse checkouts.
 [Parity evidence](docs/BAZEL_PARITY_STATUS.md) records the remaining visible-graph mismatches and
 validation limits. [CONTRIBUTING.md](CONTRIBUTING.md) documents the review workflow.
+
+## Benchmarks
+
+Run the deterministic scaling benchmarks without live registry requests or Bazel:
+
+```sh
+GOMAXPROCS=4 go test -run '^$' \
+  -bench 'Benchmark(ParseModuleScaling|ResolveSharedVersions|SelectionLayered|SelectionFirstSuccess|GraphBoundedPaths|LockfileRegistryHashes)$' \
+  -benchmem -benchtime=200ms -count=5 ./...
+```
+
+| Workload                 | Scale                                                            | Measures                                                |
+| ------------------------ | ---------------------------------------------------------------- | ------------------------------------------------------- |
+| `ParseModuleScaling`     | 16, 128, 512 dependencies, with literals or constants            | Time, allocations, bytes/s                              |
+| `ResolveSharedVersions`  | 25, 97, 385 selected modules with conflicting requested versions | Full resolution cost, transport requests/op, modules/op |
+| `SelectionLayered`       | 67, 259, 1027 candidates in layered graphs                       | Pure selection cost and candidates/op                   |
+| `SelectionFirstSuccess`  | 8, 14, 64 binary compatibility choices                           | Lazy strategy search with early success                 |
+| `GraphBoundedPaths`      | Up to 128 shared dependency diamonds, limit 16 paths             | Bounded path enumeration cost and paths/op              |
+| `LockfileRegistryHashes` | 128, 1024, 4096 hashes                                           | JSON parse and serialization cost                       |
+
+The resolver workload uses a fixed in-memory HTTP transport to isolate discovery, parsing, selection
+and result assembly from network latency. Cold runs fetch all candidate module files; warm runs reuse
+an external byte cache and assert zero transport requests. The graph benchmark bounds `AllPathsLimit`
+to 32 diamonds and scales `ShortestPaths` to 128; each layer doubles the number of possible paths.
+Fixtures are built before timing and outputs are checked for correctness.
+
+For comparisons, save repeated benchmark output to `before.txt` and `after.txt` on the same machine,
+Go toolchain and `GOMAXPROCS` setting. Use `benchstat before.txt after.txt` (from
+[golang.org/x/perf](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat)) to compare the samples.
+`just bench` runs every benchmark, including the smaller loopback HTTP workloads.
 
 ## Packages and license
 

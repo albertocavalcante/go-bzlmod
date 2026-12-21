@@ -252,6 +252,9 @@ func computeAllowedVersionSets(ctx context.Context, overrides map[string]Overrid
 			continue
 		}
 
+		if mvo == nil {
+			return nil, fmt.Errorf("nil multiple_version_override for module %s", moduleName)
+		}
 		for _, allowedVersion := range mvo.Versions {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -614,7 +617,7 @@ func computePossibleResolutionResultsForOneDepSpec(
 		// If we already have one for this compat level, keep the lower version
 		// (to try simpler resolutions first)
 		existing, hasExisting := resultsByCompat[group.CompatLevel]
-		if !hasExisting || version.Compare(selectedVersion, existing) < 0 {
+		if !hasExisting || cmp.Or(version.Compare(selectedVersion, existing), cmp.Compare(selectedVersion, existing)) < 0 {
 			resultsByCompat[group.CompatLevel] = selectedVersion
 		}
 	}
@@ -636,42 +639,25 @@ func computePossibleResolutionResultsForOneDepSpec(
 	return results
 }
 
-// depSpecKey is used to deduplicate DepSpecs by name and version.
-type depSpecKey struct {
-	Name    string
-	Version string
-}
-
-// computeAllPossibleResolutions computes possible resolutions for all distinct DepSpecs
-// in the dependency graph that have max_compatibility_level constraints.
-//
-// Returns a map from DepSpec key to list of possible versions.
-//
-// Reference: Selection.java lines 230-248
-// https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/Selection.java#L230
+// computeAllPossibleResolutions computes ambiguous resolutions for all distinct
+// DepSpecs. The compatibility bound is part of the DepSpec identity: two
+// requesters depending on the same version may have different constraints.
+// Reference: https://github.com/bazelbuild/bazel/blob/8.5.0/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/Selection.java#L230
 func computeAllPossibleResolutions(
 	ctx context.Context,
 	graph *DepGraph,
 	selectedVersions map[SelectionGroup]string,
-) map[depSpecKey][]resolutionResult {
-	result := make(map[depSpecKey][]resolutionResult)
-
-	// Collect all distinct DepSpecs with max_compatibility_level.
-	// When multiple modules declare the same dep with different max_compat values,
-	// keep the most permissive (highest) to maximize the strategy search space.
-	//
-	// Reference: Selection.java lines 230-248 (computeAllPossibleResolutionResults)
-	// Bazel iterates all deps and groups by (name, version). The most permissive
-	// max_compatibility_level must win to ensure the strategy enumeration covers
-	// all valid compat-level upgrades (e.g., rules_swift compat 1→3 via max_compat=3).
-	seen := make(map[depSpecKey]DepSpec)
+) map[DepSpec][]resolutionResult {
+	result := make(map[DepSpec][]resolutionResult)
+	seen := make(map[DepSpec]bool)
+	groupsByName := make(map[string]map[SelectionGroup]string)
 	collectDep := func(dep DepSpec) {
 		if dep.MaxCompatibilityLevel < 0 {
 			return
 		}
-		key := depSpecKey{Name: dep.Name, Version: dep.Version}
-		if existing, ok := seen[key]; !ok || dep.MaxCompatibilityLevel > existing.MaxCompatibilityLevel {
-			seen[key] = dep
+		seen[dep] = true
+		if groupsByName[dep.Name] == nil {
+			groupsByName[dep.Name] = make(map[SelectionGroup]string)
 		}
 	}
 	for _, module := range graph.Modules {
@@ -686,18 +672,28 @@ func computeAllPossibleResolutions(
 		}
 	}
 
-	// Compute possible resolutions for each distinct DepSpec
-	for key, depSpec := range seen {
+	if len(seen) == 0 {
+		return result
+	}
+	// Index only modules with constrained requests to avoid scanning every
+	// selection group for every distinct DepSpec.
+	for group, ver := range selectedVersions {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if groups := groupsByName[group.ModuleName]; groups != nil {
+			groups[group] = ver
+		}
+	}
+	for dep := range seen {
 		if ctx.Err() != nil {
 			return nil
 		}
 		possibleResults := computePossibleResolutionResultsForOneDepSpec(
-			ctx,
-			depSpec, graph, selectedVersions,
+			ctx, dep, graph, groupsByName[dep.Name],
 		)
 		if len(possibleResults) > 1 {
-			// Only include if there are multiple possibilities
-			result[key] = possibleResults
+			result[dep] = possibleResults
 		}
 	}
 
@@ -732,15 +728,15 @@ func enumerateStrategies(
 	}
 
 	// Build list of keys in deterministic order
-	var keys []depSpecKey
+	var keys []DepSpec
 	for k := range allPossible {
 		keys = append(keys, k)
 	}
-	slices.SortFunc(keys, func(a, b depSpecKey) int {
+	slices.SortFunc(keys, func(a, b DepSpec) int {
 		if a.Name != b.Name {
 			return cmp.Compare(a.Name, b.Name)
 		}
-		return cmp.Compare(a.Version, b.Version)
+		return cmp.Or(cmp.Compare(a.Version, b.Version), cmp.Compare(a.MaxCompatibilityLevel, b.MaxCompatibilityLevel))
 	})
 
 	return func(yield func(resolutionStrategy) bool) {
@@ -771,14 +767,13 @@ func makeDefaultStrategy(
 // makeStrategyFromCombination creates a resolution strategy from a specific
 // combination of version choices.
 func makeStrategyFromCombination(
-	combination map[depSpecKey]string,
+	combination map[DepSpec]string,
 	selectionGroups map[ModuleKey]SelectionGroup,
 	selectedVersions map[SelectionGroup]string,
 ) resolutionStrategy {
 	return func(depSpec DepSpec) string {
 		// Check if this DepSpec has a specific override in the combination
-		key := depSpecKey{Name: depSpec.Name, Version: depSpec.Version}
-		if ver, ok := combination[key]; ok {
+		if ver, ok := combination[depSpec]; ok {
 			return ver
 		}
 
@@ -796,10 +791,10 @@ func makeStrategyFromCombination(
 // Returns a lazy sequence of maps, where each map represents one complete assignment
 // of versions to DepSpecs.
 func cartesianProduct(
-	keys []depSpecKey,
-	allPossible map[depSpecKey][]resolutionResult,
-) iter.Seq[map[depSpecKey]string] {
-	return func(yield func(map[depSpecKey]string) bool) {
+	keys []DepSpec,
+	allPossible map[DepSpec][]resolutionResult,
+) iter.Seq[map[DepSpec]string] {
+	return func(yield func(map[DepSpec]string) bool) {
 		// O(number of choices) state; the last key varies fastest, matching the
 		// original eager product. Each yielded map owns its storage.
 		indices := make([]int, len(keys))
@@ -809,7 +804,7 @@ func cartesianProduct(
 			}
 		}
 		for {
-			combo := make(map[depSpecKey]string, len(keys))
+			combo := make(map[DepSpec]string, len(keys))
 			for i, key := range keys {
 				combo[key] = allPossible[key][indices[i]].Version
 			}

@@ -1,9 +1,14 @@
 package lockfile
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
+	"slices"
 
 	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
 )
@@ -39,108 +44,92 @@ func DefaultMergeOptions() MergeOptions {
 	}
 }
 
-// Merge combines another lockfile into this one.
-// Registry hashes and yanked versions are merged according to the strategy.
-// Module extensions are merged by extension ID.
+// Merge combines another lockfile into this one. On conflict, the receiver
+// is unchanged. Registry hashes must match when VerifyHashes is enabled,
+// regardless of the conflict strategy. Extensions are merged by ID and scope.
 func (l *Lockfile) Merge(other *Lockfile, opts MergeOptions) error {
 	if other == nil {
 		return nil
 	}
-
-	// Merge registry file hashes
-	if err := l.mergeRegistryHashes(other, opts); err != nil {
-		return fmt.Errorf("failed to merge registry hashes: %w", err)
+	if err := l.validateMerge(other, opts); err != nil {
+		return err
 	}
 
-	// Merge yanked versions
-	if err := l.mergeYankedVersions(other, opts); err != nil {
-		return fmt.Errorf("failed to merge yanked versions: %w", err)
+	if l.RegistryFileHashes == nil {
+		l.RegistryFileHashes = make(map[string]*string)
 	}
-
-	// Merge module extensions
-	l.mergeExtensions(other, opts)
-
-	// Merge facts
-	l.mergeFacts(other, opts)
-
-	return nil
-}
-
-func (l *Lockfile) mergeRegistryHashes(other *Lockfile, opts MergeOptions) error {
-	for url, newHash := range other.RegistryFileHashes {
-		existing, exists := l.RegistryFileHashes[url]
-		if !exists {
-			l.RegistryFileHashes[url] = cloneStringPointer(newHash)
-			continue
-		}
-
-		if registryHashEqual(existing, newHash) {
-			continue
-		}
-
-		// Conflict handling
-		switch opts.Strategy {
-		case MergePreferExisting:
-			// Keep existing
-		case MergePreferNew:
-			l.RegistryFileHashes[url] = cloneStringPointer(newHash)
-		case MergeErrorOnConflict:
-			return fmt.Errorf("hash conflict for %s: existing=%s, new=%s", urltext.Display(url), registryHashString(existing), registryHashString(newHash))
+	for url, hash := range other.RegistryFileHashes {
+		if _, exists := l.RegistryFileHashes[url]; !exists || opts.Strategy == MergePreferNew {
+			l.RegistryFileHashes[url] = cloneStringPointer(hash)
 		}
 	}
-	return nil
-}
-
-func (l *Lockfile) mergeYankedVersions(other *Lockfile, opts MergeOptions) error {
-	for key, newReason := range other.SelectedYankedVersions {
-		existing, exists := l.SelectedYankedVersions[key]
-		if !exists {
-			l.SelectedYankedVersions[key] = newReason
-			continue
-		}
-
-		if existing == newReason {
-			continue
-		}
-
-		switch opts.Strategy {
-		case MergePreferExisting:
-			// Keep existing
-		case MergePreferNew:
-			l.SelectedYankedVersions[key] = newReason
-		case MergeErrorOnConflict:
-			return fmt.Errorf("yanked version conflict for %s: existing=%s, new=%s", key, existing, newReason)
+	if l.SelectedYankedVersions == nil {
+		l.SelectedYankedVersions = make(map[string]string)
+	}
+	for key, reason := range other.SelectedYankedVersions {
+		if _, exists := l.SelectedYankedVersions[key]; !exists || opts.Strategy == MergePreferNew {
+			l.SelectedYankedVersions[key] = reason
 		}
 	}
-	return nil
-}
-
-func (l *Lockfile) mergeExtensions(other *Lockfile, opts MergeOptions) {
-	for extID, otherEntry := range other.ModuleExtensions {
-		existing, exists := l.ModuleExtensions[extID]
-		if !exists {
-			l.ModuleExtensions[extID] = otherEntry
+	if l.ModuleExtensions == nil {
+		l.ModuleExtensions = make(map[string]ModuleExtensionEntry)
+	}
+	for extID, entry := range other.ModuleExtensions {
+		existing := l.ModuleExtensions[extID]
+		if existing == nil {
+			l.ModuleExtensions[extID] = maps.Clone(entry)
 			continue
 		}
-
-		// Merge entries within the extension
-		for factors, data := range otherEntry {
-			_, factorsExist := existing[factors]
-			if !factorsExist || opts.Strategy == MergePreferNew {
-				existing[factors] = data
+		for scope, data := range entry {
+			if _, exists := existing[scope]; !exists || opts.Strategy == MergePreferNew {
+				existing[scope] = data
 			}
 		}
-		l.ModuleExtensions[extID] = existing
 	}
-}
-
-func (l *Lockfile) mergeFacts(other *Lockfile, opts MergeOptions) {
-	for factID, otherFact := range other.Facts {
-		_, exists := l.Facts[factID]
-		if !exists || opts.Strategy == MergePreferNew {
-			l.Facts[factID] = otherFact
+	if l.Facts == nil {
+		l.Facts = make(map[string]json.RawMessage)
+	}
+	for factID, fact := range other.Facts {
+		if _, exists := l.Facts[factID]; !exists || opts.Strategy == MergePreferNew {
+			l.Facts[factID] = slices.Clone(fact)
 		}
 	}
+	return nil
+}
+
+// validateMerge checks all possible conflicts before modifying any map.
+func (l *Lockfile) validateMerge(other *Lockfile, opts MergeOptions) error {
+	if opts.Strategy < MergePreferExisting || opts.Strategy > MergeErrorOnConflict {
+		return fmt.Errorf("invalid merge strategy %d", opts.Strategy)
+	}
+	if opts.VerifyHashes || opts.Strategy == MergeErrorOnConflict {
+		for url, hash := range other.RegistryFileHashes {
+			if existing, exists := l.RegistryFileHashes[url]; exists && !registryHashEqual(existing, hash) {
+				return fmt.Errorf("failed to merge registry hashes: hash conflict for %s: existing=%s, new=%s", urltext.Display(url), registryHashString(existing), registryHashString(hash))
+			}
+		}
+	}
+	if opts.Strategy != MergeErrorOnConflict {
+		return nil
+	}
+	for key, reason := range other.SelectedYankedVersions {
+		if existing, exists := l.SelectedYankedVersions[key]; exists && existing != reason {
+			return fmt.Errorf("failed to merge yanked versions: yanked version conflict for %s: existing=%s, new=%s", key, existing, reason)
+		}
+	}
+	for extID, entry := range other.ModuleExtensions {
+		for scope, data := range entry {
+			if existing, exists := l.ModuleExtensions[extID][scope]; exists && !reflect.DeepEqual(existing, data) {
+				return fmt.Errorf("module extension conflict for %s scope %s", extID, scope)
+			}
+		}
+	}
+	for factID, fact := range other.Facts {
+		if existing, exists := l.Facts[factID]; exists && !bytes.Equal(existing, fact) {
+			return fmt.Errorf("fact conflict for %s", factID)
+		}
+	}
+	return nil
 }
 
 // Diff returns the differences between two lockfiles.

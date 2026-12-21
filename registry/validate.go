@@ -90,6 +90,9 @@ var (
 // Validate checks that the Metadata conforms to BCR schema requirements.
 // Returns nil if valid, or ValidationErrors containing all issues found.
 func (m *Metadata) Validate() error {
+	if m == nil {
+		return &FieldError{Message: "metadata is nil"}
+	}
 	var errs ValidationErrors
 
 	// Required fields
@@ -156,11 +159,19 @@ func (m *Maintainer) validate(fieldPrefix string) error {
 // Validate checks that the Source conforms to BCR schema requirements.
 // Returns nil if valid, or ValidationErrors containing all issues found.
 func (s *Source) Validate() error {
+	if s == nil {
+		return &FieldError{Message: "source is nil"}
+	}
 	var errs ValidationErrors
 
-	if s.IsGitRepository() {
+	switch {
+	case s.IsGitRepository():
 		s.validateGitRepository(&errs)
-	} else {
+	case s.IsLocalPath():
+		if s.Path == "" {
+			errs.Add("path", "required field is missing for local_path")
+		}
+	default:
 		s.validateArchive(&errs)
 	}
 

@@ -47,6 +47,8 @@ func validateRegistryURLOn(raw string, windows bool) error {
 	switch scheme := raw[:len(u.Scheme)]; {
 	case scheme != "http" && scheme != "https" && scheme != fileScheme:
 		return &RegistryURLError{URL: raw, colon: true, Reason: "unrecognized registry URL protocol" + schemes}
+	case (scheme == "http" || scheme == "https") && (u.Opaque != "" || u.Hostname() == ""):
+		return &RegistryURLError{URL: raw, Reason: "must name a host"}
 	case scheme == fileScheme && u.Opaque != "":
 		return &RegistryURLError{URL: raw, Reason: "path is not valid -- did you mean to use file:///foo/bar or file:///c:/foo/bar for Windows?"}
 	case scheme == fileScheme && fileURLProblem(u, windows) != "":
@@ -128,7 +130,7 @@ func shownRegistryURL(raw string) string {
 // bracketOutsideHost reports '[' or ']' anywhere but an IPv6 host literal,
 // where java.net.URI refuses them.
 func bracketOutsideHost(u *url.URL) bool {
-	rest := u.Opaque + u.Path + u.RawQuery + u.Fragment
+	rest := u.Opaque + u.RawPath + u.RawQuery + u.RawFragment
 	if u.User != nil {
 		rest += u.User.String()
 	}

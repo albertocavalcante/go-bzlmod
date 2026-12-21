@@ -23,9 +23,8 @@ const (
 
 // Client fetches and validates data from a Bazel module registry.
 type Client struct {
-	baseURL   string
-	client    *http.Client
-	validator *Validator
+	baseURL string
+	client  *http.Client
 
 	// Cache for metadata and source files
 	metadataCache sync.Map // map[string]*Metadata keyed by module name
@@ -48,7 +47,9 @@ func WithValidation(enabled bool) ClientOption {
 // WithHTTPClient sets a custom HTTP client.
 func WithHTTPClient(client *http.Client) ClientOption {
 	return func(c *Client) {
-		c.client = client
+		if client != nil {
+			c.client = client
+		}
 	}
 }
 
@@ -57,11 +58,14 @@ func WithHTTPClient(client *http.Client) ClientOption {
 // This option is useful for slow networks or testing scenarios.
 func WithTimeout(timeout time.Duration) ClientOption {
 	return func(c *Client) {
-		if timeout > 0 {
-			c.client.Timeout = timeout
-		} else {
-			c.client.Timeout = DefaultRequestTimeout
+		requestTimeout := timeout
+		if requestTimeout <= 0 {
+			requestTimeout = DefaultRequestTimeout
 		}
+		// Preserve the caller-owned client (including concurrent requests).
+		client := *c.client
+		client.Timeout = requestTimeout
+		c.client = &client
 	}
 }
 
@@ -83,7 +87,6 @@ func NewClient(baseURL string, opts ...ClientOption) *Client {
 			Timeout:   DefaultRequestTimeout,
 			Transport: transport,
 		},
-		validator:         NewValidator(),
 		validateResponses: true,
 	}
 
@@ -115,19 +118,23 @@ func (c *Client) GetMetadata(ctx context.Context, moduleName string) (*Metadata,
 		return nil, fmt.Errorf("failed to fetch metadata for %s: %w", moduleName, err)
 	}
 
+	var metadata *Metadata
 	if c.validateResponses {
-		if err := c.validator.ValidateMetadata(data); err != nil {
+		metadata, err = ValidateMetadataJSON(data)
+		if err != nil {
 			return nil, fmt.Errorf("metadata validation failed for %s: %w", moduleName, err)
 		}
+	} else {
+		err = json.Unmarshal(data, &metadata)
+		if err == nil && metadata == nil {
+			err = fmt.Errorf("metadata must be a JSON object")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse metadata for %s: %w", moduleName, err)
+		}
 	}
-
-	var metadata Metadata
-	if err := json.Unmarshal(data, &metadata); err != nil {
-		return nil, fmt.Errorf("failed to parse metadata for %s: %w", moduleName, err)
-	}
-
-	c.metadataCache.Store(moduleName, &metadata)
-	return &metadata, nil
+	c.metadataCache.Store(moduleName, metadata)
+	return metadata, nil
 }
 
 // GetSource fetches and parses a module version's source.json.
@@ -136,7 +143,7 @@ func (c *Client) GetSource(ctx context.Context, moduleName, version string) (*So
 	if err := ValidateModuleCoordinate(moduleName, version); err != nil {
 		return nil, err
 	}
-	cacheKey := moduleName + "@" + version
+	cacheKey := moduleName + "@" + NormalizeVersion(version)
 	if cached, ok := c.sourceCache.Load(cacheKey); ok {
 		return cached.(*Source), nil
 	}
@@ -147,19 +154,24 @@ func (c *Client) GetSource(ctx context.Context, moduleName, version string) (*So
 		return nil, fmt.Errorf("failed to fetch source for %s@%s: %w", moduleName, version, err)
 	}
 
+	var source *Source
 	if c.validateResponses {
-		if err := c.validator.ValidateSource(data); err != nil {
+		source, err = ValidateSourceJSON(data)
+		if err != nil {
 			return nil, fmt.Errorf("source validation failed for %s@%s: %w", moduleName, version, err)
+		}
+	} else {
+		err = json.Unmarshal(data, &source)
+		if err == nil && source == nil {
+			err = fmt.Errorf("source must be a JSON object")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse source for %s@%s: %w", moduleName, version, err)
 		}
 	}
 
-	var source Source
-	if err := json.Unmarshal(data, &source); err != nil {
-		return nil, fmt.Errorf("failed to parse source for %s@%s: %w", moduleName, version, err)
-	}
-
-	c.sourceCache.Store(cacheKey, &source)
-	return &source, nil
+	c.sourceCache.Store(cacheKey, source)
+	return source, nil
 }
 
 // GetModuleFile fetches the raw MODULE.bazel content for a module version.
@@ -179,12 +191,15 @@ func (c *Client) GetRegistryConfig(ctx context.Context) (*RegistryConfig, error)
 		return nil, fmt.Errorf("failed to fetch registry config: %w", err)
 	}
 
-	var config RegistryConfig
+	var config *RegistryConfig
 	if err := json.Unmarshal(data, &config); err != nil {
 		return nil, fmt.Errorf("failed to parse registry config: %w", err)
 	}
 
-	return &config, nil
+	if config == nil {
+		return nil, fmt.Errorf("registry config must be a JSON object")
+	}
+	return config, nil
 }
 
 // ClearCache removes all cached data.
@@ -210,7 +225,8 @@ func (c *Client) fetch(ctx context.Context, url string) ([]byte, error) {
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, urltext.Display(url))
 	}
 
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(resp.Body)
+	return data, urltext.RedactError(err)
 }
 
 // ModuleVersionInfo combines metadata and source for a specific version.
@@ -223,6 +239,9 @@ type ModuleVersionInfo struct {
 
 // GetModuleVersion fetches both metadata and source for a module version.
 func (c *Client) GetModuleVersion(ctx context.Context, moduleName, version string) (*ModuleVersionInfo, error) {
+	if err := ValidateModuleCoordinate(moduleName, version); err != nil {
+		return nil, err
+	}
 	metadata, err := c.GetMetadata(ctx, moduleName)
 	if err != nil {
 		return nil, err
