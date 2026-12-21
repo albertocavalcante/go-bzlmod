@@ -351,3 +351,27 @@ register_toolchains(TC, "//:other")
 		t.Errorf("an unresolved name remains:\n%s", text)
 	}
 }
+
+// The registry tree has what Bazel ignores in a registry module taken out,
+// and the root tree does not.
+func TestResolvedRegistrySyntaxDropsWhatBazelIgnores(t *testing.T) {
+	src := "DEV = True\nbazel_dep(name = 'a', version = '1')\n[bazel_dep(name = n, version = '1', dev_dependency = DEV) for n in ['x']]\ninclude('//:dev.MODULE.bazel', dev_dependency = True)\n"
+	reg, err := ResolvedRegistrySyntax("MODULE.bazel", []byte(src), "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := ResolvedSyntax("MODULE.bazel", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Stmt) != 2 || len(root.Stmt) != 4 {
+		t.Errorf("statements: registry %d (want 2), root %d (want 4)", len(reg.Stmt), len(root.Stmt))
+	}
+	if _, err := ResolvedRegistrySyntax("MODULE.bazel", []byte(src), ""); err == nil {
+		t.Error("an empty version was accepted")
+	}
+	var bad *BadModuleError
+	if _, err := ResolvedRegistrySyntax("MODULE.bazel", []byte("include('//:x.MODULE.bazel')\n"), "1"); !errors.As(err, &bad) {
+		t.Errorf("non-dev include: err = %v, want *BadModuleError", err)
+	}
+}

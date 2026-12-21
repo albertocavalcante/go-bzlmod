@@ -119,6 +119,29 @@ func ResolvedSyntax(filename string, content []byte) (*build.File, error) {
 	return f, nil
 }
 
+// ResolvedRegistrySyntax is ResolvedSyntax for the MODULE.bazel of a module
+// that a registry serves, as ParseRegistryModuleContent reads it: include()
+// calls that are dev_dependency ones and comprehensions that declare only dev
+// dependencies and overrides are removed, because Bazel ignores them in such
+// a module. Any other include() is a *BadModuleError, as Bazel rejects the
+// module. version must not be empty.
+func ResolvedRegistrySyntax(filename string, content []byte, version string) (*build.File, error) {
+	if version == "" {
+		return nil, errors.New("parse registry module: the version is required")
+	}
+	f, err := build.ParseModule(filename, content)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", filename, err)
+	}
+	resolveTopLevelConstants(f)
+	if hasInclude(f) {
+		if f, err = dropRegistryModuleIncludes(f); err != nil {
+			return nil, err
+		}
+	}
+	return dropIgnoredComprehensions(f), nil
+}
+
 func parseModule(filename string, content []byte) (*ModuleInfo, error) {
 	return parseModuleWithRegistryVersion(filename, content, "")
 }
@@ -137,6 +160,9 @@ func parseModuleContent(filename string, content []byte, requireModule bool, reg
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
 	if registryVersion != "" {
+		// Resolve first, so a dev_dependency given as a constant is seen as
+		// the literal it is when deciding what Bazel ignores.
+		resolveTopLevelConstants(f)
 		if hasInclude(f) {
 			if f, err = dropRegistryModuleIncludes(f); err != nil {
 				return nil, err
