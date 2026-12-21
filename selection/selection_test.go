@@ -954,11 +954,11 @@ func TestEnumerateStrategies(t *testing.T) {
 
 // TestCartesianProduct tests the cartesianProduct helper function.
 func TestCartesianProduct(t *testing.T) {
-	keys := []depSpecKey{
+	keys := []DepSpec{
 		{Name: "A", Version: "1.0"},
 		{Name: "B", Version: "1.0"},
 	}
-	allPossible := map[depSpecKey][]resolutionResult{
+	allPossible := map[DepSpec][]resolutionResult{
 		{Name: "A", Version: "1.0"}: {
 			{Version: "1.0", CompatLevel: 1},
 			{Version: "2.0", CompatLevel: 2},
@@ -979,7 +979,7 @@ func TestCartesianProduct(t *testing.T) {
 	// Verify all combinations are unique
 	seen := make(map[string]bool)
 	for _, combo := range combos {
-		key := combo[depSpecKey{Name: "A", Version: "1.0"}] + ":" + combo[depSpecKey{Name: "B", Version: "1.0"}]
+		key := combo[DepSpec{Name: "A", Version: "1.0"}] + ":" + combo[DepSpec{Name: "B", Version: "1.0"}]
 		if seen[key] {
 			t.Errorf("Duplicate combination: %s", key)
 		}
@@ -1385,10 +1385,10 @@ func TestModuleKeyStringRendersEmptyVersion(t *testing.T) {
 // wrong values together or emits them in an unstable order -- and enumeration
 // order decides which strategy Run tries first.
 func TestCartesianProductExactContentAndOrder(t *testing.T) {
-	a := depSpecKey{Name: "A", Version: "1.0"}
-	b := depSpecKey{Name: "B", Version: "1.0"}
-	keys := []depSpecKey{a, b}
-	allPossible := map[depSpecKey][]resolutionResult{
+	a := DepSpec{Name: "A", Version: "1.0"}
+	b := DepSpec{Name: "B", Version: "1.0"}
+	keys := []DepSpec{a, b}
+	allPossible := map[DepSpec][]resolutionResult{
 		a: {{Version: "1.0", CompatLevel: 1}, {Version: "2.0", CompatLevel: 2}},
 		b: {{Version: "1.0", CompatLevel: 1}, {Version: "3.0", CompatLevel: 3}},
 	}
@@ -1397,7 +1397,7 @@ func TestCartesianProductExactContentAndOrder(t *testing.T) {
 
 	// Keys are iterated in slice order and possibilities in slice order, so the
 	// product is fully determined.
-	want := []map[depSpecKey]string{
+	want := []map[DepSpec]string{
 		{a: "1.0", b: "1.0"},
 		{a: "1.0", b: "3.0"},
 		{a: "2.0", b: "1.0"},
@@ -1519,51 +1519,64 @@ func TestPossibleResolutionsIgnoreOtherModules(t *testing.T) {
 	}
 }
 
-// TestCollectDepKeepsMostPermissiveMaxCompat covers selection.go:604, where the
-// same (name, version) dep declared by two modules with different
-// max_compatibility_level must resolve to the most permissive. The comment at
-// :591-597 promises this and commit 241f344 fixed it, but nothing tested it.
-func TestCollectDepKeepsMostPermissiveMaxCompat(t *testing.T) {
+// Requests with different compatibility levels must be considered independently.
+func TestCollectDepPreservesDistinctMaxCompat(t *testing.T) {
 	rootKey := ModuleKey{Name: "root", Version: "1.0"}
-	aKey := ModuleKey{Name: "A", Version: "1.0"}
-	cKey := ModuleKey{Name: "C", Version: "1.0"}
 	b1 := ModuleKey{Name: "B", Version: "1.0"}
+	b2 := ModuleKey{Name: "B", Version: "2.0"}
 	b3 := ModuleKey{Name: "B", Version: "3.0"}
+	limited := DepSpec{Name: "B", Version: "1.0", MaxCompatibilityLevel: 2}
+	permissive := DepSpec{Name: "B", Version: "1.0", MaxCompatibilityLevel: 3}
 
 	graph := &DepGraph{
 		RootKey: rootKey,
 		Modules: map[ModuleKey]*Module{
-			rootKey: {Key: rootKey, Deps: []DepSpec{
-				{Name: "A", Version: "1.0", MaxCompatibilityLevel: -1},
-				{Name: "C", Version: "1.0", MaxCompatibilityLevel: -1},
-			}},
-			// Same dep (B@1.0), different max_compatibility_level.
-			aKey: {Key: aKey, Deps: []DepSpec{{Name: "B", Version: "1.0", MaxCompatibilityLevel: 1}}},
-			cKey: {Key: cKey, Deps: []DepSpec{{Name: "B", Version: "1.0", MaxCompatibilityLevel: 3}}},
-			b1:   {Key: b1, CompatLevel: 1},
-			b3:   {Key: b3, CompatLevel: 3},
+			rootKey: {Key: rootKey, Deps: []DepSpec{limited, permissive}},
+			b1:      {Key: b1, CompatLevel: 1},
+			b2:      {Key: b2, CompatLevel: 2},
+			b3:      {Key: b3, CompatLevel: 3},
 		},
 	}
 
 	_, selectedVersions := groupsAndVersionsForTest(t, graph)
 	all := computeAllPossibleResolutions(context.Background(), graph, selectedVersions)
-
-	key := depSpecKey{Name: "B", Version: "1.0"}
-	results, ok := all[key]
-	if !ok {
-		t.Fatalf("B@1.0 has two differing max_compatibility_level declarations, so it should have multiple possible resolutions; got %v", all)
+	if got := all[limited]; len(got) != 2 || got[1].CompatLevel != 2 {
+		t.Errorf("limited request candidates = %v, want levels 1 and 2", got)
 	}
-
-	// The permissive declaration (max 3) must be the one that survives, which
-	// means compat level 3 is reachable.
-	sawLevel3 := false
-	for _, r := range results {
-		if r.CompatLevel == 3 {
-			sawLevel3 = true
-		}
+	if got := all[permissive]; len(got) != 3 || got[2].CompatLevel != 3 {
+		t.Errorf("permissive request candidates = %v, want levels 1, 2 and 3", got)
 	}
-	if !sawLevel3 {
-		t.Errorf("the most permissive max_compatibility_level (3) must win, so compat level 3 should be a candidate; got %v", results)
+}
+
+func TestUnconstrainedRequestCannotInheritAnotherRequestsMaxCompat(t *testing.T) {
+	root := ModuleKey{Name: "root"}
+	other := ModuleKey{Name: "other", Version: "1.0"}
+	b1 := ModuleKey{Name: "B", Version: "1.0"}
+	b2 := ModuleKey{Name: "B", Version: "2.0"}
+	graph := &DepGraph{
+		RootKey: root,
+		Modules: map[ModuleKey]*Module{
+			root: {Key: root, Deps: []DepSpec{
+				{Name: "B", Version: "1.0", MaxCompatibilityLevel: 2},
+				{Name: "other", Version: "1.0", MaxCompatibilityLevel: -1},
+				{Name: "B", Version: "2.0", MaxCompatibilityLevel: -1},
+			}},
+			other: {Key: other, Deps: []DepSpec{{Name: "B", Version: "1.0", MaxCompatibilityLevel: -1}}},
+			b1:    {Key: b1, CompatLevel: 1},
+			b2:    {Key: b2, CompatLevel: 2},
+		},
+	}
+	if result, err := Run(graph, nil); err == nil {
+		t.Fatalf("resolution should fail because other requires compatibility level 1: %v", result)
+	}
+}
+
+func TestNilMultipleVersionOverride(t *testing.T) {
+	root := ModuleKey{Name: "root"}
+	graph := &DepGraph{RootKey: root, Modules: map[ModuleKey]*Module{root: {Key: root}}}
+	var override *MultipleVersionOverride
+	if result, err := Run(graph, map[string]Override{"B": override}); err == nil {
+		t.Fatalf("expected error for nil multiple-version override, got %v", result)
 	}
 }
 

@@ -64,6 +64,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+
+	"github.com/albertocavalcante/go-bzlmod/selection"
 )
 
 // ModuleSource represents a source of MODULE.bazel content for resolution.
@@ -209,19 +211,6 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 		return nil, fmt.Errorf("fetch module %s@%s: %w", name, version, err)
 	}
 
-	// Keep cached registry values immutable when filling missing identity fields.
-	copyInfo := *moduleInfo
-	moduleInfo = &copyInfo
-
-	// Ensure the module info has the correct name/version
-	// (Some MODULE.bazel files may not have module() directive)
-	if moduleInfo.Name == "" {
-		moduleInfo.Name = name
-	}
-	if moduleInfo.Version == "" {
-		moduleInfo.Version = version
-	}
-
 	// Resolve dependencies (treats moduleInfo as root)
 	result, err := resolver.Resolve(ctx, moduleInfo)
 	if err != nil {
@@ -237,22 +226,23 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 	}
 
 	// Build the target module's direct dependencies list (modules with Depth=1)
-	var directDeps []string
+	var directDeps, directKeys []string
 	for _, m := range result.Modules {
 		if m.Depth == 1 {
 			directDeps = append(directDeps, m.Name)
+			directKeys = append(directKeys, (selection.ModuleKey{Name: m.Name, Version: m.Version}).String())
 		}
 	}
-	slices.Sort(directDeps)
 
 	// Create the target module entry
 	targetModule := ModuleToResolve{
-		Name:         name,
-		Version:      version,
-		Registry:     registryURL,
-		Depth:        0,
-		Dependencies: directDeps,
-		RequiredBy:   nil, // Root module isn't required by anything
+		Name:           name,
+		Version:        version,
+		Registry:       registryURL,
+		Depth:          0,
+		Dependencies:   directDeps,
+		DependencyKeys: directKeys,
+		RequiredBy:     nil, // Root module isn't required by anything
 	}
 
 	// Apply metadata checks to the target module as well.
@@ -289,7 +279,10 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 	// duplicate warnings already emitted for the resolved modules.
 	result.Modules = append(result.Modules, targetModule)
 	slices.SortFunc(result.Modules, func(a, b ModuleToResolve) int {
-		return cmp.Compare(a.Name, b.Name)
+		if c := cmp.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Version, b.Version)
 	})
 	computeSummary(result)
 

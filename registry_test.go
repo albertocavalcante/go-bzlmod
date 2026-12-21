@@ -3,6 +3,7 @@ package gobzlmod
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -437,29 +438,22 @@ func TestURLConstruction(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create a server that captures the request URL
 			var actualURL string
-			var serverURL string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				actualURL = serverURL + r.URL.Path
-				fmt.Fprint(w, `module(name = "test", version = "1.0.0")`)
-			}))
-			defer server.Close()
-			serverURL = server.URL
-
-			client := newRegistryClient(server.URL)
-			ctx := context.Background()
-
-			_, err := client.GetModuleFile(ctx, tt.moduleName, tt.version)
+			httpClient := &http.Client{Transport: &roundTripperFunc{fn: func(r *http.Request) (*http.Response, error) {
+				actualURL = r.URL.String()
+				content := fmt.Sprintf("module(name = %q, version = %q)", tt.moduleName, tt.version)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(content)),
+				}, nil
+			}}}
+			client := newRegistryClientWithHTTPClientAndTrace(tt.baseURL, httpClient, 0, nil)
+			_, err := client.GetModuleFile(context.Background(), tt.moduleName, tt.version)
 			if err != nil {
 				t.Fatalf("GetModuleFile() error = %v", err)
 			}
-
-			expectedPath := "/modules/" + tt.moduleName + "/" + tt.version + "/MODULE.bazel"
-			expectedURL := server.URL + expectedPath
-
-			if actualURL != expectedURL {
-				t.Errorf("Request URL = %s, want %s", actualURL, expectedURL)
+			if actualURL != tt.wantURL {
+				t.Errorf("Request URL = %s, want %s", actualURL, tt.wantURL)
 			}
 		})
 	}
@@ -525,16 +519,17 @@ func BenchmarkGetModuleFile_Uncached(b *testing.B) {
 	client := newRegistryClient(server.URL)
 	ctx := context.Background()
 
-	b.ResetTimer()
-	i := 0
+	b.ReportAllocs()
 	for b.Loop() {
-		// Use different module names to avoid caching
-		moduleName := fmt.Sprintf("benchmark_module_%d", i)
-		_, err := client.GetModuleFile(ctx, moduleName, "1.0.0")
+		// Clear this coordinate between reads to bound cache size and force a fetch.
+		client.cache.Delete("benchmark_module@1.0.0")
+		info, err := client.GetModuleFile(ctx, "benchmark_module", "1.0.0")
 		if err != nil {
 			b.Fatalf("GetModuleFile() error = %v", err)
 		}
-		i++
+		if info.Name != "benchmark_module" || info.Version != "1.0.0" {
+			b.Fatalf("unexpected module: %+v", info)
+		}
 	}
 }
 

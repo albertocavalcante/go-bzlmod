@@ -90,7 +90,7 @@ func fileURLPathOn(raw string, windows bool) string {
 
 	// Handle Windows paths: file:///C:/path or file:///c:/path -> C:/path
 	// Check for drive letter pattern: /X:/ where X is a letter
-	if len(path) >= 3 && path[0] == '/' && isWindowsDriveLetter(path[1]) && path[2] == ':' {
+	if windows && len(path) >= 3 && path[0] == '/' && isWindowsDriveLetter(path[1]) && path[2] == ':' {
 		path = path[1:] // Remove leading /
 	}
 
@@ -106,16 +106,7 @@ func isWindowsDriveLetter(c byte) bool {
 // BaseURL returns the file:// URL for this registry.
 // The URL uses forward slashes regardless of OS, per RFC 8089.
 func (r *localRegistry) BaseURL() string {
-	// Convert to forward slashes for URL (required by file:// URL spec)
-	urlPath := filepath.ToSlash(r.rootPath)
-
-	// On Windows, ensure we have the leading slash before drive letter
-	// C:/path -> /C:/path for file:///C:/path
-	if isWindows && len(urlPath) >= 2 && isWindowsDriveLetter(urlPath[0]) && urlPath[1] == ':' {
-		urlPath = "/" + urlPath
-	}
-
-	return "file://" + urlPath
+	return pathToFileURL(r.rootPath)
 }
 
 // GetModuleFile reads a MODULE.bazel file from the local registry.
@@ -151,7 +142,7 @@ func (r *localRegistry) GetModuleFile(ctx context.Context, moduleName, version s
 		return nil, fmt.Errorf("read local module file %s: %w", modulePath, err)
 	}
 
-	moduleInfo, err := parseModuleWithRegistryVersion("MODULE.bazel", data, version)
+	moduleInfo, err := parseRegistryModuleFile(moduleName, version, data)
 	if err != nil {
 		return nil, fmt.Errorf("parse local module file %s: %w", modulePath, err)
 	}
@@ -194,14 +185,17 @@ func (r *localRegistry) GetModuleSource(ctx context.Context, moduleName, version
 		return nil, fmt.Errorf("read local source file %s: %w", sourcePath, err)
 	}
 
-	var source registry.Source
+	var source *registry.Source
 	if err := json.Unmarshal(data, &source); err != nil {
 		return nil, fmt.Errorf("parse local source file %s: %w", sourcePath, err)
 	}
 
-	r.cache.Store(cacheKey, &source)
+	if source == nil {
+		return nil, fmt.Errorf("source for %s@%s must be a JSON object", moduleName, version)
+	}
+	r.cache.Store(cacheKey, source)
 	r.trace.record(traceURL, data)
-	return &source, nil
+	return source, nil
 }
 
 // traceURL is the URL the trace keys a registry file by: the configured
@@ -251,32 +245,32 @@ func (r *localRegistry) GetModuleMetadata(ctx context.Context, moduleName string
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, blankMetadataError(moduleName)
 	}
-	var metadata registry.Metadata
+	var metadata *registry.Metadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("parse local metadata %s: %w", metadataPath, err)
 	}
 
-	r.metadataCache.Store(moduleName, &metadata)
-	return &metadata, nil
+	if metadata == nil {
+		return nil, fmt.Errorf("metadata for %s must be a JSON object", moduleName)
+	}
+	r.metadataCache.Store(moduleName, metadata)
+	return metadata, nil
 }
 
 // pathToFileURL converts a native file path to a file:// URL.
 // Uses forward slashes and handles Windows drive letters correctly.
 func pathToFileURL(path string) string {
-	// A UNC path \\server\share\dir, made only on Windows, is
-	// file://server/share/dir.
+	// A UNC path maps to a file URL with a host and a share path.
 	if unc, ok := strings.CutPrefix(path, `\\`); ok {
-		return "file://" + strings.ReplaceAll(unc, `\`, "/")
+		host, share, _ := strings.Cut(strings.ReplaceAll(unc, `\`, "/"), "/")
+		return (&url.URL{Scheme: "file", Host: host, Path: "/" + share}).String()
 	}
-	// Convert to forward slashes for URL
 	urlPath := filepath.ToSlash(path)
-
-	// On Windows, add leading slash before drive letter
-	if len(urlPath) >= 2 && isWindowsDriveLetter(urlPath[0]) && urlPath[1] == ':' {
+	// On Windows, prefix drive letters with a slash.
+	if isWindows && len(urlPath) >= 2 && isWindowsDriveLetter(urlPath[0]) && urlPath[1] == ':' {
 		urlPath = "/" + urlPath
 	}
-
-	return "file://" + urlPath
+	return (&url.URL{Scheme: "file", Path: urlPath}).String()
 }
 
 // Verify localRegistry implements Registry
@@ -284,7 +278,7 @@ var _ Registry = (*localRegistry)(nil)
 
 // isFileURL checks if a URL is a file:// URL.
 func isFileURL(raw string) bool {
-	return strings.HasPrefix(raw, "file://")
+	return strings.HasPrefix(raw, "file:/")
 }
 
 // createRegistryClientWithAllOptionsAndTrace creates a registry client with all optional parameters including logger.

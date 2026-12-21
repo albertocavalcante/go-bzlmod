@@ -31,6 +31,8 @@ func parseModuleFile(filename string, ignoreDev, requireModule bool) (*ModuleInf
 		if err != nil {
 			return nil, err
 		}
+	} else {
+		resolveTopLevelConstants(f)
 	}
 	return extractModuleInfo(f, "", requireModule, origins)
 }
@@ -75,21 +77,30 @@ func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, 
 
 	files := make(map[string]*build.File, len(expanded.Files))
 	for _, mf := range expanded.Files {
-		files[mf.Path] = mf.Raw()
+		raw := mf.Raw()
+		// Starlark bindings are local to each file, including the root.
+		// Fold each distinct file before flattening its dependency directives.
+		resolveTopLevelConstants(raw)
+		files[mf.Path] = raw
 	}
 	var stmts []build.Expr
 	origins := map[build.Expr]string{}
 	var splice func(f *build.File, from string) error
 	splice = func(f *build.File, from string) error {
+		seenInclude := false
 		for _, stmt := range f.Stmt {
 			call, ok := stmt.(*build.CallExpr)
 			if !ok || buildutil.FuncName(call) != directiveInclude {
+				if ok && seenInclude && buildutil.FuncName(call) == directiveModule {
+					return fmt.Errorf("if module() is called, it must be called before any other functions")
+				}
 				stmts = append(stmts, stmt)
 				if from != "" {
 					origins[stmt] = from
 				}
 				continue
 			}
+			seenInclude = true
 			if ignoreDev && buildutil.Bool(call, attributeDevDependency) {
 				continue
 			}
@@ -122,12 +133,18 @@ func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, 
 func dropRegistryModuleIncludes(f *build.File) (*build.File, error) {
 	stmts := make([]build.Expr, 0, len(f.Stmt))
 	nonDev := ""
+	seenInclude := false
+	moduleAfterInclude := false
 	for _, stmt := range f.Stmt {
 		call, ok := stmt.(*build.CallExpr)
 		if !ok || buildutil.FuncName(call) != directiveInclude {
+			if ok && seenInclude && buildutil.FuncName(call) == directiveModule {
+				moduleAfterInclude = true
+			}
 			stmts = append(stmts, stmt)
 			continue
 		}
+		seenInclude = true
 		start, _ := call.Span()
 		at := fmt.Sprintf("%s:%d:%d", f.Path, start.Line, start.LineRune)
 		dev, wellFormed := includeShape(call)
@@ -145,6 +162,9 @@ func dropRegistryModuleIncludes(f *build.File) (*build.File, error) {
 	if nonDev != "" {
 		return nil, &BadModuleError{Message: "include() directive found at " + nonDev +
 			", but it can only be used in the root module or in modules with non-registry overrides"}
+	}
+	if moduleAfterInclude {
+		return nil, fmt.Errorf("if module() is called, it must be called before any other functions")
 	}
 	return &build.File{Path: f.Path, Type: f.Type, Stmt: stmts}, nil
 }

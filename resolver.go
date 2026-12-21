@@ -250,6 +250,9 @@ func loadSourceOverride(override Override, unfetched bool) (info *ModuleInfo, st
 		return nil, false, fmt.Errorf("local_path_override requires a nonempty path")
 	}
 	info, err = parseLocalPathOverrideModule(override.Path)
+	if err == nil && info.Name != override.ModuleName {
+		return nil, false, &BadModuleError{Message: fmt.Sprintf("local override for %q declares module %q", override.ModuleName, info.Name)}
+	}
 	return info, false, err
 }
 
@@ -579,7 +582,7 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 	// Compute reachability from root's production, dev, and builtin fronts.
 	// A module is dev-only iff reachable from dev deps and not from prod deps.
 	rootKey := selection.ModuleKey{Name: rootModule.Name, Version: rootModule.Version}
-	prodStarts, devStarts, builtinStarts := computeReachabilityFronts(rootModule, sourceGraph, rootKey)
+	prodStarts, devStarts, builtinStarts := computeReachabilityFronts(rootModule, sourceGraph, rootKey, r.options.IncludeDevDeps)
 	prodReachable := computeReachableKeys(sourceGraph, prodStarts)
 	devReachable := computeReachableKeys(sourceGraph, devStarts)
 	builtinReachable := computeReachableKeys(sourceGraph, builtinStarts)
@@ -658,6 +661,7 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 			}
 		}
 
+		slices.Sort(requiredBy)
 		isDevDep := devReachable[key] && !prodReachable[key]
 		unused := !usedKeys[key]
 		_, depsUnknown := r.unfetched[key.Name]
@@ -694,7 +698,7 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 	}
 
 	resolved.Graph = buildSelectionGraph(rootModule, sourceGraph, prodStarts, devStarts, builtinStarts, prodReachable, devReachable, builtinReachable, r.options.IncludeUnusedModules, r.options.IncludeBuiltinModules)
-	annotateSelectionGraph(resolved.Graph, rootModule, moduleInfoCache, devReachable, prodReachable)
+	annotateSelectionGraph(resolved.Graph, rootModule, moduleInfoCache, sourceGraph, r.options.IncludeDevDeps, devReachable, prodReachable)
 	moduleDepths := calculateModuleDepthsSelection(resolved.Graph)
 	for i := range resolved.Modules {
 		key := graph.ModuleKey{Name: resolved.Modules[i].Name, Version: resolved.Modules[i].Version}
@@ -777,31 +781,34 @@ func computeReachabilityFronts(
 	rootModule *ModuleInfo,
 	sourceGraph map[selection.ModuleKey]*selection.Module,
 	rootKey selection.ModuleKey,
+	includeDev bool,
 ) (prodStarts, devStarts, builtinStarts []selection.ModuleKey) {
-	rootDevDeps := make(map[string]bool)
-	rootProdDeps := make(map[string]bool)
-	for _, dep := range rootModule.Dependencies {
-		if dep.DevDependency {
-			rootDevDeps[dep.Name] = true
-		} else {
-			rootProdDeps[dep.Name] = true
-		}
-	}
-
 	rootNode, ok := sourceGraph[rootKey]
 	if !ok {
 		return nil, nil, nil
 	}
-	for _, dep := range rootNode.Deps {
-		depKey := dep.ToModuleKey()
-		if rootProdDeps[dep.Name] {
-			prodStarts = append(prodStarts, depKey)
+	// Discovery filters dev edges, and selection preserves the order of
+	// ordinary edges. Match each declaration to its selected coordinate:
+	// separate aliases may select different versions of the same module.
+	i := 0
+	for _, declared := range rootModule.Dependencies {
+		if declared.DevDependency && !includeDev {
+			continue
 		}
-		if rootDevDeps[dep.Name] && !rootProdDeps[dep.Name] {
-			devStarts = append(devStarts, depKey)
+		if i >= len(rootNode.Deps) {
+			break
 		}
+		key := rootNode.Deps[i].ToModuleKey()
+		i++
+		if declared.DevDependency {
+			devStarts = append(devStarts, key)
+		} else {
+			prodStarts = append(prodStarts, key)
+		}
+	}
+	for _, dep := range rootNode.Deps[i:] {
 		if dep.Name == builtinBazelToolsModule {
-			builtinStarts = append(builtinStarts, depKey)
+			builtinStarts = append(builtinStarts, dep.ToModuleKey())
 		}
 	}
 	return prodStarts, devStarts, builtinStarts
@@ -923,6 +930,7 @@ func buildSelectionGraph(
 // dependent's MODULE.bazel requested (before selection and overrides), and
 // whether the module is reachable only through root dev dependencies.
 func annotateSelectionGraph(g *graph.Graph, root *ModuleInfo, infos map[string]*ModuleInfo,
+	sourceGraph map[selection.ModuleKey]*selection.Module, includeRootDev bool,
 	devReachable, prodReachable map[selection.ModuleKey]bool,
 ) {
 	for key, node := range g.Modules {
@@ -931,16 +939,30 @@ func annotateSelectionGraph(g *graph.Graph, root *ModuleInfo, infos map[string]*
 		if node.IsRoot {
 			info = root
 		}
-		if info == nil {
+		selected := sourceGraph[key]
+		if info == nil || selected == nil {
 			continue
 		}
-		declared := make(map[string]string, len(info.Dependencies))
-		for _, dep := range info.Dependencies {
-			declared[dep.Name] = dep.Version
+		visibleDeps := make(map[graph.ModuleKey]bool, len(node.Dependencies))
+		for _, dep := range node.Dependencies {
+			visibleDeps[dep] = true
 		}
-		for _, depKey := range node.Dependencies {
-			if requested, ok := declared[depKey.Name]; ok && g.Modules[depKey] != nil {
-				g.Modules[depKey].RequestedVersions[key] = requested
+		i := 0
+		for _, declared := range info.Dependencies {
+			if declared.DevDependency && (!node.IsRoot || !includeRootDev) {
+				continue
+			}
+			if i >= len(selected.Deps) {
+				break
+			}
+			depKey := selected.Deps[i].ToModuleKey()
+			i++
+			if target := g.Modules[depKey]; target != nil && visibleDeps[depKey] {
+				// The graph stores one request per dependent. When two
+				// aliases converge, retain the lowest requested version.
+				if prev, ok := target.RequestedVersions[key]; !ok || version.Compare(declared.Version, prev) < 0 {
+					target.RequestedVersions[key] = declared.Version
+				}
 			}
 		}
 	}

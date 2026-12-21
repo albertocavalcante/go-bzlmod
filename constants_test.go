@@ -387,12 +387,20 @@ func TestResolutionIsLinearInNesting(t *testing.T) {
 		"formats": "bazel_dep(name = 'a', version = " + strings.Repeat("'{}'.format(", depth) + "compute()" + strings.Repeat(")", depth) + ")\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			start := time.Now()
-			if _, err := ResolvedSyntax("MODULE.bazel", []byte(src)); err != nil {
+			// The buildtools parser has its own cost for deeply nested syntax.
+			// Exercise the constant-folding complexity independently of parsing.
+			parseStart := time.Now()
+			f, err := build.ParseModule("MODULE.bazel", []byte(src))
+			if err != nil {
 				t.Skipf("the parser refuses this depth: %v", err)
 			}
+			t.Logf("parsed depth %d in %v", depth, time.Since(parseStart))
+			start := time.Now()
+			resolveTopLevelConstants(f)
 			if d := time.Since(start); d > 5*time.Second {
-				t.Errorf("took %v for depth %d, want linear time", d, depth)
+				t.Errorf("constant resolution took %v for depth %d, want linear time", d, depth)
+			} else {
+				t.Logf("resolved depth %d in %v", depth, d)
 			}
 		})
 	}
@@ -560,4 +568,14 @@ func resolvedText(f *build.File) string {
 		}
 	})
 	return b.String()
+}
+
+func TestRegistryConstantResolutionUsesOneBudget(t *testing.T) {
+	src := "module(name = 'm')\nV = '" + strings.Repeat("1", 2000) + "'\n" +
+		strings.Repeat("bazel_dep(name = 'a', version = V)\n", 600)
+	_, err := ParseRegistryModuleContent(src, "1")
+	var unsupported *UnsupportedInputError
+	if !errors.As(err, &unsupported) || unsupported.Attribute != "version" {
+		t.Fatalf("err = %v, want unresolved version after the constant budget is exhausted", err)
+	}
 }

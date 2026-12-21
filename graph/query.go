@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/albertocavalcante/go-bzlmod/selection/version"
@@ -119,36 +120,32 @@ func (g *Graph) Path(from, to ModuleKey) []ModuleKey {
 		return []ModuleKey{from}
 	}
 
-	// BFS to find shortest path
-	type queueItem struct {
-		key  ModuleKey
-		path []ModuleKey
-	}
-
-	visited := make(map[ModuleKey]bool)
-	queue := []queueItem{{key: from, path: []ModuleKey{from}}}
-	visited[from] = true
-
+	// A predecessor per visited node keeps the search linear in graph size.
+	// Copying entire paths at each step can consume quadratic memory for a
+	// long chain of dependencies.
+	parents := map[ModuleKey]ModuleKey{from: from}
+	queue := []ModuleKey{from}
 	for len(queue) > 0 {
 		current := queue[0]
 		queue = queue[1:]
-
-		node := g.Modules[current.key]
+		node := g.Modules[current]
 		if node == nil {
 			continue
 		}
-
 		for _, dep := range node.Dependencies {
+			if _, visited := parents[dep]; visited {
+				continue
+			}
+			parents[dep] = current
 			if dep == to {
-				return append(current.path, dep)
+				path := []ModuleKey{to}
+				for path[len(path)-1] != from {
+					path = append(path, parents[path[len(path)-1]])
+				}
+				slices.Reverse(path)
+				return path
 			}
-			if !visited[dep] {
-				visited[dep] = true
-				newPath := make([]ModuleKey, len(current.path)+1)
-				copy(newPath, current.path)
-				newPath[len(current.path)] = dep
-				queue = append(queue, queueItem{key: dep, path: newPath})
-			}
+			queue = append(queue, dep)
 		}
 	}
 
@@ -198,7 +195,8 @@ func (g *Graph) AllPathsLimit(from, to ModuleKey, limit int) (paths [][]ModuleKe
 	if from == to {
 		return [][]ModuleKey{{from}}, true
 	}
-	first := g.firstPath(from, to, nil, nil)
+	search := g.newPathSearch()
+	first := search.firstPath(from, to, nil, nil)
 	if first == nil {
 		return nil, true
 	}
@@ -211,6 +209,10 @@ func (g *Graph) AllPathsLimit(from, to ModuleKey, limit int) (paths [][]ModuleKe
 		// spur node: search from each spur node of the last path, banning
 		// the prefix's nodes and the edges found paths take from it.
 		for i := range len(last) - 1 {
+			// The path already used the sole outgoing edge, leaving no spur.
+			if len(search.deps[last[i]]) <= 1 {
+				continue
+			}
 			prefix := last[:i+1]
 			bannedEdges := map[ModuleKey]bool{}
 			for _, p := range paths {
@@ -218,11 +220,14 @@ func (g *Graph) AllPathsLimit(from, to ModuleKey, limit int) (paths [][]ModuleKe
 					bannedEdges[p[i+1]] = true
 				}
 			}
+			if len(bannedEdges) == len(search.deps[last[i]]) {
+				continue
+			}
 			bannedNodes := make(map[ModuleKey]bool, i)
 			for _, k := range prefix[:i] {
 				bannedNodes[k] = true
 			}
-			spur := g.firstPath(last[i], to, bannedNodes, bannedEdges)
+			spur := search.firstPath(last[i], to, bannedNodes, bannedEdges)
 			if spur == nil {
 				continue
 			}
@@ -235,9 +240,14 @@ func (g *Graph) AllPathsLimit(from, to ModuleKey, limit int) (paths [][]ModuleKe
 		if len(candidates) == 0 {
 			return paths, true
 		}
-		best := slices.MinFunc(candidates, comparePaths)
-		candidates = slices.DeleteFunc(candidates, func(p []ModuleKey) bool { return pathKey(p) == pathKey(best) })
-		paths = append(paths, best)
+		bestIndex := 0
+		for i := 1; i < len(candidates); i++ {
+			if comparePaths(candidates[i], candidates[bestIndex]) < 0 {
+				bestIndex = i
+			}
+		}
+		paths = append(paths, candidates[bestIndex])
+		candidates = slices.Delete(candidates, bestIndex, bestIndex+1)
 	}
 	return paths[:limit], false
 }
@@ -301,55 +311,68 @@ func (g *Graph) ShortestPaths(from, to ModuleKey, limit int) (paths [][]ModuleKe
 // every one it can, and such versions compare as strings, so the order stays
 // total; version.Compare alone would mix the two orders.
 func compareKeys(a, b ModuleKey) int {
+	if a == b {
+		return 0
+	}
 	if c := strings.Compare(a.Name, b.Name); c != 0 {
 		return c
 	}
-	_, errA := version.Parse(a.Version)
-	_, errB := version.Parse(b.Version)
-	switch {
-	case errA == nil && errB == nil:
-		return cmp.Or(version.Compare(a.Version, b.Version), strings.Compare(a.Version, b.Version))
-	case errA == nil:
-		return -1
-	case errB == nil:
-		return 1
+	return cmp.Or(version.CompareForSort(a.Version, b.Version), strings.Compare(a.Version, b.Version))
+}
+
+// pathSearch caches adjacency for one AllPathsLimit query. A spur search
+// changes only the edges and nodes it excludes, so rebuilding the reverse
+// graph or re-sorting dependencies for each spur is unnecessary.
+type pathSearch struct {
+	deps    map[ModuleKey][]ModuleKey
+	reverse map[ModuleKey][]ModuleKey
+}
+
+func (g *Graph) newPathSearch() pathSearch {
+	search := pathSearch{
+		deps:    make(map[ModuleKey][]ModuleKey, len(g.Modules)),
+		reverse: make(map[ModuleKey][]ModuleKey, len(g.Modules)),
 	}
-	return strings.Compare(a.Version, b.Version)
+	for key, node := range g.Modules {
+		if node == nil {
+			continue
+		}
+		search.deps[key] = g.sortedDependencies(key)
+		for _, dep := range search.deps[key] {
+			search.reverse[dep] = append(search.reverse[dep], key)
+		}
+	}
+	return search
 }
 
 // firstPath returns the shortest path from from to to, lexically smallest
 // among equals, that avoids bannedNodes and leaves from by no edge into
 // bannedFirst; nil if there is none.
-func (g *Graph) firstPath(from, to ModuleKey, bannedNodes, bannedFirst map[ModuleKey]bool) []ModuleKey {
-	if g.Modules[from] == nil || g.Modules[to] == nil || bannedNodes[to] {
+func (s pathSearch) firstPath(from, to ModuleKey, bannedNodes, bannedFirst map[ModuleKey]bool) []ModuleKey {
+	_, fromExists := s.deps[from]
+	_, toExists := s.deps[to]
+	if !fromExists || !toExists || bannedNodes[to] {
 		return nil
-	}
-	reverse := make(map[ModuleKey][]ModuleKey)
-	for key, node := range g.Modules {
-		if bannedNodes[key] {
-			continue
-		}
-		for _, dep := range node.Dependencies {
-			if key != from || !bannedFirst[dep] {
-				reverse[dep] = append(reverse[dep], key)
-			}
-		}
 	}
 	dist := map[ModuleKey]int{to: 0}
 	for queue := []ModuleKey{to}; len(queue) > 0; queue = queue[1:] {
-		for _, prev := range reverse[queue[0]] {
-			if _, ok := dist[prev]; !ok && !bannedNodes[prev] {
-				dist[prev] = dist[queue[0]] + 1
-				queue = append(queue, prev)
+		cur := queue[0]
+		for _, prev := range s.reverse[cur] {
+			if _, ok := dist[prev]; ok || bannedNodes[prev] || (prev == from && bannedFirst[cur]) {
+				continue
 			}
+			dist[prev] = dist[cur] + 1
+			queue = append(queue, prev)
 		}
 	}
-	if _, ok := dist[from]; !ok {
+	distance, ok := dist[from]
+	if !ok {
 		return nil
 	}
-	path := []ModuleKey{from}
+	path := make([]ModuleKey, 1, distance+1)
+	path[0] = from
 	for cur := from; cur != to; {
-		for _, next := range g.sortedDependencies(cur) {
+		for _, next := range s.deps[cur] {
 			if d, ok := dist[next]; ok && d == dist[cur]-1 && (cur != from || !bannedFirst[next]) {
 				cur = next
 				break
@@ -366,11 +389,15 @@ func comparePaths(a, b []ModuleKey) int {
 }
 
 func pathKey(p []ModuleKey) string {
-	keys := make([]string, len(p))
-	for i, k := range p {
-		keys[i] = k.String()
+	// Quoted components make the identity unambiguous even for a graph
+	// constructed with keys containing separators or invalid Bazel versions.
+	const estimatedKeyBytes = 24
+	key := make([]byte, 0, len(p)*estimatedKeyBytes)
+	for _, k := range p {
+		key = strconv.AppendQuote(key, k.Name)
+		key = strconv.AppendQuote(key, k.Version)
 	}
-	return strings.Join(keys, " ")
+	return string(key)
 }
 
 // sortedDependencies returns key's dependencies in compareKeys order, each
@@ -590,7 +617,8 @@ func (g *Graph) HasCycles() bool {
 	return false
 }
 
-// FindCycles returns all cycles in the graph.
+// FindCycles returns a cycle for each back edge discovered in a depth-first
+// traversal. It detects cyclic regions without enumerating every simple cycle.
 func (g *Graph) FindCycles() [][]ModuleKey {
 	var cycles [][]ModuleKey
 	visited := make(map[ModuleKey]bool)

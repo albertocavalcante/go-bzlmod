@@ -1,6 +1,8 @@
 package graph
 
 import (
+	"slices"
+
 	"github.com/albertocavalcante/go-bzlmod/selection"
 )
 
@@ -58,10 +60,10 @@ func (b *Builder) BuildFromSelection(result *selection.Result, rootKey selection
 
 		// Convert dependencies
 		for _, dep := range module.Deps {
-			// Find the resolved version for this dependency
-			resolvedKey := b.findResolvedVersion(result.ResolvedGraph, dep.Name)
-			if resolvedKey != nil {
-				node.Dependencies = append(node.Dependencies, *resolvedKey)
+			// Selection already rewrites every dependency to its exact resolved key.
+			resolvedKey := dep.ToModuleKey()
+			if _, ok := result.ResolvedGraph[resolvedKey]; ok {
+				node.Dependencies = append(node.Dependencies, resolvedKey)
 			}
 		}
 
@@ -80,18 +82,11 @@ func (b *Builder) BuildFromSelection(result *selection.Result, rootKey selection
 			}
 		}
 	}
+	for _, node := range g.Modules {
+		slices.SortFunc(node.Dependents, compareKeys)
+	}
 
 	return g
-}
-
-// findResolvedVersion finds the resolved version of a module by name.
-func (b *Builder) findResolvedVersion(resolved map[selection.ModuleKey]*selection.Module, name string) *selection.ModuleKey {
-	for key := range resolved {
-		if key.Name == name {
-			return &key
-		}
-	}
-	return nil
 }
 
 // getRequestedVersion returns the version that was originally requested.
@@ -144,6 +139,9 @@ func (b *Builder) buildSelectionInfo(moduleName, selectedVersion string) *Select
 
 			info.Candidates = append(info.Candidates, candidate)
 		}
+		slices.SortFunc(info.Candidates, func(a, b VersionCandidate) int {
+			return compareKeys(ModuleKey{Version: a.Version}, ModuleKey{Version: b.Version})
+		})
 	}
 
 	// Determine strategy
@@ -202,6 +200,9 @@ func Build(root ModuleKey, modules []SimpleModule) *Graph {
 				depNode.Dependents = append(depNode.Dependents, key)
 			}
 		}
+	}
+	for _, node := range g.Modules {
+		slices.SortFunc(node.Dependents, compareKeys)
 	}
 
 	return g

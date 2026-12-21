@@ -171,6 +171,8 @@ func parseModuleContent(filename string, content []byte, requireModule bool, reg
 		if f, err = registryTree(f); err != nil {
 			return nil, err
 		}
+	} else {
+		resolveTopLevelConstants(f)
 	}
 	info, err := extractModuleInfo(f, registryVersion, requireModule, nil)
 	if err != nil {
@@ -219,7 +221,6 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 	if err := validateDirectivePlacement(f); err != nil {
 		return nil, err
 	}
-	resolveTopLevelConstants(f)
 	info := &ModuleInfo{
 		Dependencies:      []Dependency{},
 		NodepDependencies: []Dependency{},

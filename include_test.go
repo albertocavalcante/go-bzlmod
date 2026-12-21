@@ -305,3 +305,51 @@ func TestIncludeShapeIgnoresParentheses(t *testing.T) {
 		t.Errorf("err = %v, want the dev include accepted", err)
 	}
 }
+
+func TestIncludeConstantsAreFileScoped(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"MODULE.bazel":      "module(name = 'root')\nV = '1'\ninclude('//:deps.MODULE.bazel')\nbazel_dep(name = 'alpha', version = V)\n",
+		"deps.MODULE.bazel": "V = '2'\nbazel_dep(name = 'beta', version = V)\n",
+	})
+	info, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Dependencies) != 2 || info.Dependencies[0].Version != "2" || info.Dependencies[1].Version != "1" {
+		t.Fatalf("dependencies = %+v, want each file's V", info.Dependencies)
+	}
+}
+
+func TestIncludeCannotReadRootConstant(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"MODULE.bazel":      "module(name = 'root')\nV = '1'\ninclude('//:deps.MODULE.bazel')\n",
+		"deps.MODULE.bazel": "bazel_dep(name = 'beta', version = V)\n",
+	})
+	_, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel"))
+	var unsupported *UnsupportedInputError
+	if !errors.As(err, &unsupported) || unsupported.Attribute != "version" || unsupported.File != "deps.MODULE.bazel" {
+		t.Fatalf("err = %v, want unsupported version in included file", err)
+	}
+}
+
+func TestModuleDeclarationAfterEmptyInclude(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"MODULE.bazel":      "include('//:deps.MODULE.bazel')\nmodule(name = 'root')\n",
+		"deps.MODULE.bazel": "# empty\n",
+	})
+	if _, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel")); err == nil {
+		t.Fatal("accepted module declaration after include")
+	}
+}
+
+func TestLocalOverrideRejectsMismatchedModuleName(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"MODULE.bazel":       "module(name = 'root')\nbazel_dep(name = 'local')\nlocal_path_override(module_name = 'local', path = 'local')\n",
+		"local/MODULE.bazel": "module(name = 'other')\n",
+	})
+	_, err := resolveIncludeTree(t, dir)
+	var bad *BadModuleError
+	if !errors.As(err, &bad) {
+		t.Fatalf("err = %v, want mismatched module name", err)
+	}
+}

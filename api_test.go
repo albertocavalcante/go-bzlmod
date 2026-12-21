@@ -812,8 +812,16 @@ func BenchmarkResolveFromContent_Complex(b *testing.B) {
 			fmt.Fprint(w, `module(name = "dep2", version = "1.0.0")
 			bazel_dep(name = "shared1", version = "1.1.0")
 			bazel_dep(name = "shared3", version = "1.0.0")`)
+		case "/modules/shared1/1.0.0/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "shared1", version = "1.0.0")`)
+		case "/modules/shared1/1.1.0/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "shared1", version = "1.1.0")`)
+		case "/modules/shared2/1.0.0/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "shared2", version = "1.0.0")`)
+		case "/modules/shared3/1.0.0/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "shared3", version = "1.0.0")`)
 		default:
-			fmt.Fprint(w, `module(name = "default", version = "1.0.0")`)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer server.Close()
@@ -822,15 +830,20 @@ func BenchmarkResolveFromContent_Complex(b *testing.B) {
 	bazel_dep(name = "dep1", version = "1.0.0")
 	bazel_dep(name = "dep2", version = "1.0.0")`
 
-	b.ResetTimer()
+	b.ReportAllocs()
+	var result *ResolutionList
 	for b.Loop() {
-		_, err := ResolveContent(context.Background(), content, ResolutionOptions{
+		var err error
+		result, err = ResolveContent(context.Background(), content, ResolutionOptions{
 			Registries:     []string{server.URL},
 			IncludeDevDeps: false,
 		})
 		if err != nil {
 			b.Fatalf("ResolveContent() error = %v", err)
 		}
+	}
+	if selected := result.Module("shared1"); selected == nil || selected.Version != "1.1.0" || len(result.Modules) != 5 {
+		b.Fatalf("invalid resolution: %+v", result.Modules)
 	}
 }
 
@@ -2660,5 +2673,22 @@ bazel_dep(name = "mmm_dep", version = "1.0.0")`)
 	}
 	if !slices.IsSorted(names) {
 		t.Errorf("Modules list is not sorted by name: %v", names)
+	}
+}
+
+func TestRegistryTargetUsesCanonicalBuiltinDependencyKey(t *testing.T) {
+	files := map[string]string{
+		"/modules/alpha/1.0/MODULE.bazel": discoveryModule("alpha", "1.0"),
+	}
+	result, err := Resolve(context.Background(), RegistrySource{Name: "alpha", Version: "1.0"},
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)),
+		WithBazelVersion("9.3.3"), WithIncludeBuiltinModules(true),
+		WithBazelToolsLookup(func(string) []bazeltools.ToolDep { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := result.Module("alpha")
+	if target == nil || !slices.Equal(target.DependencyKeys, []string{"bazel_tools@_"}) {
+		t.Fatalf("target = %+v, want dependency key bazel_tools@_", target)
 	}
 }

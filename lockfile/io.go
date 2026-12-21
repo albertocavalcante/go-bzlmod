@@ -25,9 +25,12 @@ func ReadFile(path string) (*Lockfile, error) {
 
 // Parse parses lockfile JSON data.
 func Parse(data []byte) (*Lockfile, error) {
-	var lf Lockfile
+	var lf *Lockfile
 	if err := json.Unmarshal(data, &lf); err != nil {
 		return nil, fmt.Errorf("failed to parse lockfile JSON: %w", err)
+	}
+	if lf == nil {
+		return nil, fmt.Errorf("lockfile must be a JSON object")
 	}
 
 	// Initialize nil maps to empty maps for consistency
@@ -77,7 +80,7 @@ func Parse(data []byte) (*Lockfile, error) {
 		}
 	}
 
-	return &lf, nil
+	return lf, nil
 }
 
 // WriteFile writes the lockfile to the given path with deterministic formatting.
@@ -96,6 +99,9 @@ func (l *Lockfile) WriteTo(w io.Writer) (int64, error) {
 		return 0, err
 	}
 	n, err := w.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
 	return int64(n), err
 }
 
@@ -287,9 +293,13 @@ func (o orderedRawMessageMap) MarshalJSON() ([]byte, error) {
 			buf.WriteByte(',')
 		}
 		keyJSON, _ := json.Marshal(k)
+		valJSON, err := json.Marshal(o.values[k])
+		if err != nil {
+			return nil, err
+		}
 		buf.Write(keyJSON)
 		buf.WriteByte(':')
-		buf.Write(o.values[k])
+		buf.Write(valJSON)
 	}
 	buf.WriteByte('}')
 	return buf.Bytes(), nil

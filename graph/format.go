@@ -2,7 +2,6 @@ package graph
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -45,60 +44,44 @@ func (g *Graph) toBazelFormat() *BazelModGraph {
 		return &BazelModGraph{}
 	}
 
-	visited := make(map[ModuleKey]bool)
-	cycles := g.FindCycles()
-	cycleKeys := make(map[ModuleKey]bool)
-	for _, cycle := range cycles {
-		for _, key := range cycle {
-			cycleKeys[key] = true
-		}
-	}
-
+	visited := map[ModuleKey]bool{g.Root: true}
+	onPath := map[ModuleKey]bool{g.Root: true}
+	deps, cycles := g.buildBazelDeps(rootNode, visited, onPath)
 	return &BazelModGraph{
 		Key:          g.Root.String(),
 		Name:         g.Root.Name,
 		Version:      g.Root.Version,
 		Root:         true,
-		Dependencies: g.buildBazelDeps(rootNode, visited, cycleKeys),
+		Dependencies: deps,
+		Cycles:       cycles,
 	}
 }
 
-// buildBazelDeps recursively builds Bazel-format dependencies.
-func (g *Graph) buildBazelDeps(node *Node, visited, cycleKeys map[ModuleKey]bool) []BazelDependency {
+// buildBazelDeps recursively builds Bazel-format dependencies. Edges closing
+// a cycle belong to the parent's cycles list; other outgoing edges of cycle
+// participants still need to be expanded.
+func (g *Graph) buildBazelDeps(node *Node, visited, onPath map[ModuleKey]bool) (deps, cycles []BazelDependency) {
 	if node == nil {
-		return nil
+		return nil, nil
 	}
-
-	deps := make([]BazelDependency, 0, len(node.Dependencies))
-
 	for _, depKey := range node.Dependencies {
-		if visited[depKey] {
-			// Already visited, mark as unexpanded to avoid infinite recursion
-			deps = append(deps, BazelDependency{
-				Key:        depKey.String(),
-				Unexpanded: true,
-			})
+		bazelDep := BazelDependency{Key: depKey.String()}
+		if onPath[depKey] {
+			bazelDep.Unexpanded = true
+			cycles = append(cycles, bazelDep)
 			continue
 		}
-
-		visited[depKey] = true
-		depNode := g.Modules[depKey]
-
-		bazelDep := BazelDependency{
-			Key: depKey.String(),
+		if visited[depKey] {
+			bazelDep.Unexpanded = true
+		} else {
+			visited[depKey] = true
+			onPath[depKey] = true
+			bazelDep.Dependencies, bazelDep.Cycles = g.buildBazelDeps(g.Modules[depKey], visited, onPath)
+			delete(onPath, depKey)
 		}
-
-		if cycleKeys[depKey] {
-			// This node is part of a cycle
-			bazelDep.Cycles = []BazelDependency{{Key: depKey.String()}}
-		} else if depNode != nil {
-			bazelDep.Dependencies = g.buildBazelDeps(depNode, visited, cycleKeys)
-		}
-
 		deps = append(deps, bazelDep)
 	}
-
-	return deps
+	return deps, cycles
 }
 
 // ToDOT outputs the graph in Graphviz DOT format.
@@ -109,10 +92,17 @@ func (g *Graph) ToDOT() string {
 	buf.WriteString("  rankdir=LR;\n")
 	buf.WriteString("  node [shape=box];\n\n")
 
+	keys := make([]ModuleKey, 0, len(g.Modules))
+	for key := range g.Modules {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, compareKeys)
+
 	// Add nodes (using explicit quotes for DOT format compatibility)
-	for key, node := range g.Modules {
-		label := fmt.Sprintf("%s\\n%s", key.Name, key.Version)
-		attrs := fmt.Sprintf(`label="%s"`, label) //nolint:gocritic // DOT format requires this quote style
+	for _, key := range keys {
+		node := g.Modules[key]
+		label := key.Name + "\n" + key.Version
+		attrs := fmt.Sprintf("label=%q", label)
 		if node.IsRoot {
 			attrs += ", style=bold"
 		}
@@ -125,8 +115,8 @@ func (g *Graph) ToDOT() string {
 	buf.WriteString("\n")
 
 	// Add edges
-	for key, node := range g.Modules {
-		for _, dep := range node.Dependencies {
+	for _, key := range keys {
+		for _, dep := range g.Modules[key].Dependencies {
 			fmt.Fprintf(&buf, "  %q -> %q;\n", key.String(), dep.String())
 		}
 	}
@@ -153,33 +143,21 @@ func (g *Graph) ToText() string {
 	}
 	buf.WriteString("\n")
 
-	// Sort modules for deterministic output
-	keys := make([]ModuleKey, 0, len(g.Modules))
-	for key := range g.Modules {
-		keys = append(keys, key)
-	}
-	slices.SortFunc(keys, func(a, b ModuleKey) int {
-		if c := cmp.Compare(a.Name, b.Name); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Version, b.Version)
-	})
-
 	// Print tree from root
 	buf.WriteString("Dependency Tree:\n")
 	visited := make(map[ModuleKey]bool)
-	g.printTree(&buf, g.Root, "", true, visited)
+	g.printTree(&buf, g.Root, "", true, true, visited)
 
 	return buf.String()
 }
 
-func (g *Graph) printTree(buf *bytes.Buffer, key ModuleKey, prefix string, isLast bool, visited map[ModuleKey]bool) {
+func (g *Graph) printTree(buf *bytes.Buffer, key ModuleKey, prefix string, isLast, isRoot bool, visited map[ModuleKey]bool) {
 	// Print current node
 	connector := "├── "
 	if isLast {
 		connector = "└── "
 	}
-	if prefix == "" {
+	if isRoot {
 		buf.WriteString(key.String())
 	} else {
 		buf.WriteString(prefix + connector + key.String())
@@ -207,14 +185,14 @@ func (g *Graph) printTree(buf *bytes.Buffer, key ModuleKey, prefix string, isLas
 	for i, dep := range node.Dependencies {
 		isLastChild := i == len(node.Dependencies)-1
 		childPrefix := prefix
-		if prefix != "" {
+		if !isRoot {
 			if isLast {
 				childPrefix += "    "
 			} else {
 				childPrefix += "│   "
 			}
 		}
-		g.printTree(buf, dep, childPrefix, isLastChild, visited)
+		g.printTree(buf, dep, childPrefix, isLastChild, false, visited)
 	}
 }
 
@@ -290,9 +268,9 @@ func (g *Graph) ToModuleList() []ModuleInfo {
 		})
 	}
 
-	// Sort by name for deterministic output
+	// Sort by key for deterministic output, including multiple versions.
 	slices.SortFunc(modules, func(a, b ModuleInfo) int {
-		return cmp.Compare(a.Name, b.Name)
+		return compareKeys(ModuleKey{Name: a.Name, Version: a.Version}, ModuleKey{Name: b.Name, Version: b.Version})
 	})
 
 	return modules

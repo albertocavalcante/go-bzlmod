@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -89,8 +90,11 @@ func TestFileURLPath(t *testing.T) {
 			t.Errorf("fileURLPath(%q) = %q", url, got)
 		}
 	}
-	if got := fileURLPath("file:///C:/Users/registry"); !strings.HasPrefix(got, "C:") {
-		t.Errorf("fileURLPath kept the slash before the drive letter: %q", got)
+	if got := fileURLPathOn("file:///C:/Users/registry", true); !strings.HasPrefix(got, "C:") {
+		t.Errorf("fileURLPath kept the slash before the Windows drive letter: %q", got)
+	}
+	if got := fileURLPathOn("file:///C:/Users/registry", false); runtime.GOOS != "windows" && got != "/C:/Users/registry" {
+		t.Errorf("fileURLPath removed the leading slash from a Unix path: %q", got)
 	}
 }
 

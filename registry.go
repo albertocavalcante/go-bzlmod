@@ -442,7 +442,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	if r.externalCache != nil {
 		if data, found, err := r.externalCache.Get(ctx, moduleName, registry.NormalizeVersion(version)); err == nil && found {
 			// Parse and validate the cached content
-			moduleInfo, err := parseModuleWithRegistryVersion("MODULE.bazel", data, version)
+			moduleInfo, err := parseRegistryModuleFile(moduleName, version, data)
 			if err == nil {
 				logger.Debug("module cache hit (external)", "name", moduleName, "version", version)
 				// Store in in-memory cache for faster subsequent access
@@ -467,7 +467,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 		return nil, err
 	}
 
-	moduleInfo, err := parseModuleWithRegistryVersion("MODULE.bazel", data, version)
+	moduleInfo, err := parseRegistryModuleFile(moduleName, version, data)
 	if err != nil {
 		return nil, fmt.Errorf("parse module %s@%s: %w", moduleName, version, err)
 	}
@@ -484,6 +484,19 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	r.cache.Store(cacheKey, moduleInfo)
 	r.trace.record(url, data)
 	return moduleInfo, nil
+}
+
+// parseRegistryModuleFile ensures a registry response identifies the requested
+// module before it can enter either cache or dependency discovery.
+func parseRegistryModuleFile(name, version string, data []byte) (*ModuleInfo, error) {
+	info, err := parseModuleWithRegistryVersion("MODULE.bazel", data, version)
+	if err != nil {
+		return nil, err
+	}
+	if info.Name != name {
+		return nil, fmt.Errorf("module name %q does not match requested module %q", info.Name, name)
+	}
+	return info, nil
 }
 
 // GetModuleSource fetches the source.json file for a module version.
@@ -516,17 +529,20 @@ func (r *registryClient) GetModuleSource(ctx context.Context, moduleName, versio
 		return nil, err
 	}
 
-	var source registry.Source
+	var source *registry.Source
 	if err := json.Unmarshal(data, &source); err != nil {
 		return nil, fmt.Errorf("parse source %s@%s: %w", moduleName, version, err)
 	}
 
+	if source == nil {
+		return nil, fmt.Errorf("source for %s@%s must be a JSON object", moduleName, version)
+	}
 	logger.Debug("fetched source from registry", "name", moduleName, "version", version, "type", source.Type)
 
 	// Store in in-memory cache
-	r.cache.Store(cacheKey, &source)
+	r.cache.Store(cacheKey, source)
 	r.trace.record(url, data)
-	return &source, nil
+	return source, nil
 }
 
 // GetModuleMetadata fetches the metadata.json file for a module.
@@ -553,11 +569,14 @@ func (r *registryClient) GetModuleMetadata(ctx context.Context, moduleName strin
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, blankMetadataError(moduleName)
 	}
-	var metadata registry.Metadata
+	var metadata *registry.Metadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("parse metadata for %s: %w", moduleName, err)
 	}
 
-	r.metadataCache.Store(moduleName, &metadata)
-	return &metadata, nil
+	if metadata == nil {
+		return nil, fmt.Errorf("metadata for %s must be a JSON object", moduleName)
+	}
+	r.metadataCache.Store(moduleName, metadata)
+	return metadata, nil
 }
