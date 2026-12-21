@@ -353,3 +353,79 @@ func TestLocalOverrideRejectsMismatchedModuleName(t *testing.T) {
 		t.Fatalf("err = %v, want mismatched module name", err)
 	}
 }
+
+func TestFileIncludesResolveComputedNamesAndGroupingParentheses(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"MODULE.bazel":             "ROOT = 'root'\n(module(name = ROOT))\nN = 'alpha'\nbazel_dep(name = N, version = '1.0')\n(include)(('//:deps.MODULE.bazel'), dev_dependency = (False))\n",
+		"deps.MODULE.bazel":        "N = 'beta'\n(bazel_dep)(name = N, version = '1.0')\n(include('//nested:deps.MODULE.bazel'))\n",
+		"nested/deps.MODULE.bazel": "N = 'gamma'\nbazel_dep(name = N, version = '1.0')\n",
+	})
+	info, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, dep := range info.Dependencies {
+		names = append(names, dep.Name)
+	}
+	if !slices.Equal(names, []string{"alpha", "beta", "gamma"}) || info.Name != "root" {
+		t.Fatalf("module = %q, dependencies = %v", info.Name, names)
+	}
+	list, err := resolveIncludeTree(t, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := resolvedCoordinates(list), []string{"alpha@1.0", "beta@1.0", "gamma@1.0"}; !slices.Equal(got, want) {
+		t.Fatalf("resolved %v, want %v", got, want)
+	}
+}
+
+func TestFileIncludeGroupingDoesNotAllowComputedLabelOrDevDependency(t *testing.T) {
+	for _, tc := range []string{
+		"L = '//:deps.MODULE.bazel'\n(include)(L)\n",
+		"D = True\n(include)('//:deps.MODULE.bazel', dev_dependency = D)\n",
+	} {
+		dir := writeTree(t, map[string]string{
+			"MODULE.bazel":      "module(name = 'root')\n" + tc,
+			"deps.MODULE.bazel": "bazel_dep(name = 'alpha', version = '1.0')\n",
+		})
+		_, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel"))
+		var bad *BadModuleError
+		if !errors.As(err, &bad) || !strings.Contains(bad.Message, "MODULE.bazel:3:") {
+			t.Fatalf("err = %v, want malformed include at line 3", err)
+		}
+	}
+}
+
+func TestFileIncludeExpansionLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name, root, child string
+	}{
+		{"file bytes", "include('//:child.MODULE.bazel')\n", "#" + strings.Repeat("x", ast.DefaultIncludeFileBytes)},
+		{"expansion count", strings.Repeat("include('//:child.MODULE.bazel')\n", ast.DefaultIncludeMaxFiles+1), "# empty"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{
+				"MODULE.bazel":       "module(name = 'root')\n" + tc.root,
+				"child.MODULE.bazel": tc.child,
+			})
+			_, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel"))
+			if !errors.Is(err, ast.ErrIncludeLimit) {
+				t.Fatalf("err = %v, want include limit", err)
+			}
+		})
+	}
+}
+
+func TestSkippedParenthesizedDevInclude(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"MODULE.bazel": "module(name = 'root')\n(include)(('//:missing.MODULE.bazel'), dev_dependency = (True))\nbazel_dep(name = 'alpha', version = '1.0')\n",
+	})
+	list, err := resolveIncludeTree(t, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := resolvedCoordinates(list), []string{"alpha@1.0"}; !slices.Equal(got, want) {
+		t.Fatalf("resolved %v, want %v", got, want)
+	}
+}

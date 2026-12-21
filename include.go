@@ -1,10 +1,13 @@
 package gobzlmod
 
 import (
-	"context"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	ast "github.com/albertocavalcante/go-bzlmod-ast"
 	"github.com/albertocavalcante/go-bzlmod-ast/buildutil"
@@ -25,14 +28,13 @@ func parseModuleFile(filename string, ignoreDev, requireModule bool) (*ModuleInf
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
+	resolveTopLevelConstants(f)
 	var origins map[build.Expr]string
 	if hasInclude(f) {
-		f, origins, err = spliceIncludes(filename, data, ignoreDev)
+		f, origins, err = spliceIncludes(filename, f, ignoreDev)
 		if err != nil {
 			return nil, err
 		}
-	} else {
-		resolveTopLevelConstants(f)
 	}
 	return extractModuleInfo(f, "", requireModule, origins)
 }
@@ -46,81 +48,167 @@ func hasInclude(f *build.File) bool {
 	return false
 }
 
-// spliceIncludes returns the statements of the module file at filename with
-// each include() call replaced by the statements of the file it names, as
-// Bazel evaluates them (the include() global of ModuleFileGlobals, Bazel
-// 9.3.3:
-// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java).
-// go-bzlmod-ast's ExpandIncludes reads the files and enforces Bazel's
-// rules: labels inside the module, no cycles, no module() in an included
-// file, and size limits. Included files are read through os.Root, so a
-// symlink cannot lead outside the module directory.
-func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, map[build.Expr]string, error) {
-	parsed, err := ast.ParseContent(filepath.Base(filename), data)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse %s: %w", filename, err)
-	}
+// spliceIncludes expands literal includes using the raw syntax tree. Each file
+// is folded separately, so its constants are visible only to its own statements.
+// The higher-level AST extractor validates literal selecting arguments before
+// folding, which would reject an otherwise valid constant in an included file.
+// Reuse its include label rules, error types and resource limits instead.
+func spliceIncludes(filename string, root *build.File, ignoreDev bool) (*build.File, map[build.Expr]string, error) {
 	dir, err := os.OpenRoot(filepath.Dir(filename))
 	if err != nil {
 		return nil, nil, fmt.Errorf("open module directory: %w", err)
 	}
 	defer func() { _ = dir.Close() }()
 
-	expanded, err := ast.ExpandIncludes(context.Background(), parsed, dir.FS(),
-		ast.IncludeOptions{Role: ast.RootModule, IgnoreDevDependency: ignoreDev})
-	if err != nil {
+	expander := includeExpander{
+		fsys:      dir.FS(),
+		ignoreDev: ignoreDev,
+		files:     make(map[string]*build.File),
+		origins:   make(map[build.Expr]string),
+	}
+	if err := expander.splice(root, filepath.Base(filename), nil); err != nil {
 		return nil, nil, err
 	}
-	if expanded.HasErrors() {
-		return nil, nil, expanded.Errors[0]
+	return &build.File{Path: filename, Type: build.TypeModule, Stmt: expander.stmts}, expander.origins, nil
+}
+
+type includeExpander struct {
+	fsys          fs.FS
+	ignoreDev     bool
+	files         map[string]*build.File
+	stmts         []build.Expr
+	origins       map[build.Expr]string
+	expansions    int
+	statements    int
+	includedBytes int64
+}
+
+// splice walks statements in evaluation order. Repeated includes reuse the
+// parsed file, but each expansion counts against the depth/file/statement limits.
+func (x *includeExpander) splice(f *build.File, from string, chain []ast.IncludeSite) error {
+	seenInclude := false
+	for _, stmt := range f.Stmt {
+		x.statements++
+		if x.statements > ast.DefaultIncludeStatements {
+			return &ast.IncludeError{Kind: ast.ErrIncludeLimit, Pos: includeSpan(from, stmt).Start, Chain: chain,
+				Detail: fmt.Sprintf("MaxStatements (%d) reached", ast.DefaultIncludeStatements)}
+		}
+		call, ok := stmt.(*build.CallExpr)
+		if !ok || buildutil.FuncName(call) != directiveInclude {
+			if ok && seenInclude && buildutil.FuncName(call) == directiveModule {
+				return fmt.Errorf("if module() is called, it must be called before any other functions")
+			}
+			x.stmts = append(x.stmts, stmt)
+			if len(chain) != 0 {
+				x.origins[stmt] = from
+			}
+			continue
+		}
+		seenInclude = true
+		dev, valid := includeShape(call)
+		span := includeSpan(from, call)
+		if !valid {
+			return &BadModuleError{Message: fmt.Sprintf("%s:%d:%d: the `include` directive MUST be called with one positional string literal argument and, optionally, `dev_dependency` as a boolean literal",
+				span.Start.Filename, span.Start.Line, span.Start.Column)}
+		}
+		if x.ignoreDev && dev {
+			continue
+		}
+		label := unparen(call.List[0]).(*build.StringExpr).Value
+		if err := x.expand(ast.IncludeSite{Label: label, Pos: span}, chain); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func includeSpan(filename string, expr build.Expr) ast.Span {
+	start, end := expr.Span()
+	return ast.Span{
+		Start: ast.Position{Filename: filename, Line: start.Line, Column: start.LineRune},
+		End:   ast.Position{Filename: filename, Line: end.Line, Column: end.LineRune},
+	}
+}
+
+func (x *includeExpander) expand(site ast.IncludeSite, chain []ast.IncludeSite) error {
+	fail := func(kind error, detail string, cause error) error {
+		return &ast.IncludeError{Kind: kind, Pos: site.Pos.Start, Label: site.Label, Path: site.Path, Chain: chain,
+			Detail: detail, Err: cause}
 	}
 
-	files := make(map[string]*build.File, len(expanded.Files))
-	for _, mf := range expanded.Files {
-		raw := mf.Raw()
-		// Starlark bindings are local to each file, including the root.
-		// Fold each distinct file before flattening its dependency directives.
-		resolveTopLevelConstants(raw)
-		files[mf.Path] = raw
+	path, err := ast.IncludePath(site.Label)
+	if err != nil {
+		return fail(ast.ErrInvalidIncludeLabel, "", err)
 	}
-	var stmts []build.Expr
-	origins := map[build.Expr]string{}
-	var splice func(f *build.File, from string) error
-	splice = func(f *build.File, from string) error {
-		seenInclude := false
-		for _, stmt := range f.Stmt {
-			call, ok := stmt.(*build.CallExpr)
-			if !ok || buildutil.FuncName(call) != directiveInclude {
-				if ok && seenInclude && buildutil.FuncName(call) == directiveModule {
-					return fmt.Errorf("if module() is called, it must be called before any other functions")
-				}
-				stmts = append(stmts, stmt)
-				if from != "" {
-					origins[stmt] = from
-				}
-				continue
+	site.Path = path
+	if slices.ContainsFunc(chain, func(ancestor ast.IncludeSite) bool { return ancestor.Path == path }) {
+		return fail(ast.ErrIncludeCycle, "", nil)
+	}
+	if len(chain) >= ast.DefaultIncludeMaxDepth {
+		return fail(ast.ErrIncludeLimit, fmt.Sprintf("MaxDepth (%d) reached", ast.DefaultIncludeMaxDepth), nil)
+	}
+	if x.expansions >= ast.DefaultIncludeMaxFiles {
+		return fail(ast.ErrIncludeLimit, fmt.Sprintf("MaxFiles (%d) reached", ast.DefaultIncludeMaxFiles), nil)
+	}
+	x.expansions++
+	child, ok := x.files[path]
+	if !ok {
+		child, err = x.read(path)
+		if err != nil {
+			var includeErr *ast.IncludeError
+			if errors.As(err, &includeErr) {
+				return fail(includeErr.Kind, includeErr.Detail, includeErr.Err)
 			}
-			seenInclude = true
-			if ignoreDev && buildutil.Bool(call, attributeDevDependency) {
-				continue
-			}
-			// ExpandIncludes accepted the call, so its first argument is the label.
-			label, _ := call.List[0].(*build.StringExpr)
-			path, _ := ast.IncludePath(label.Value)
-			included, ok := files[path]
-			if !ok {
-				return fmt.Errorf("include in %s: %q was not expanded", filename, label.Value)
-			}
-			if err := splice(included, path); err != nil {
-				return err
+			return fail(ast.ErrIncludeUnreadable, "", err)
+		}
+		// An included file cannot declare its module. Check before reading
+		// any children, as the AST include expander did.
+		for _, stmt := range child.Stmt {
+			if call, ok := stmt.(*build.CallExpr); ok && buildutil.FuncName(call) == directiveModule {
+				return &ast.IncludeError{Kind: ast.ErrIncludeForbiddenStatement, Pos: includeSpan(path, call).Start,
+					Label: site.Label, Path: path, Chain: append(slices.Clip(chain), site),
+					Detail: "module() must precede every other call, include() included, so it cannot appear in an included file"}
 			}
 		}
-		return nil
+		x.files[path] = child
 	}
-	if err := splice(expanded.Files[0].Raw(), ""); err != nil {
-		return nil, nil, err
+	return x.splice(child, path, append(slices.Clip(chain), site))
+}
+
+func (x *includeExpander) read(path string) (*build.File, error) {
+	// A stat through os.Root protects against opening a FIFO or traversing
+	// symlinks outside the module root. A bounded read protects against files
+	// that grow after stat, even when the reported size is small.
+	stat, err := fs.Stat(x.fsys, path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, &ast.IncludeError{Kind: ast.ErrIncludeNotFound, Err: err}
 	}
-	return &build.File{Path: filename, Type: build.TypeModule, Stmt: stmts}, origins, nil
+	if err != nil {
+		return nil, err
+	}
+	if !stat.Mode().IsRegular() {
+		return nil, &ast.IncludeError{Kind: ast.ErrIncludeUnreadable, Detail: "not a regular file"}
+	}
+	f, err := x.fsys.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	limit := min(int64(ast.DefaultIncludeFileBytes), int64(ast.DefaultIncludeTotalBytes)-x.includedBytes)
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, &ast.IncludeError{Kind: ast.ErrIncludeLimit, Detail: "included file or total byte limit exceeded"}
+	}
+	x.includedBytes += int64(len(data))
+	raw, err := build.ParseModule(path, data)
+	if err != nil {
+		return nil, err
+	}
+	resolveTopLevelConstants(raw)
+	return raw, nil
 }
 
 // dropRegistryModuleIncludes applies Bazel's rule for include() in a module
@@ -184,7 +272,7 @@ func includeShape(call *build.CallExpr) (dev, ok bool) {
 		return false, true
 	}
 	kw, ok := call.List[1].(*build.AssignExpr)
-	if !ok {
+	if !ok || kw.Op != "=" {
 		return false, false
 	}
 	name, nameOK := kw.LHS.(*build.Ident)
@@ -288,6 +376,22 @@ func directiveMentions(e build.Expr) int {
 		n++
 	})
 	return n
+}
+
+// Bazel's Starlark AST discards grouping parentheses. Buildtools retains
+// them, so normalize direct call statements and parenthesized identifier
+// callees before recognizing directives. Non-call expressions remain intact.
+func normalizeTopLevelCalls(f *build.File) {
+	for i, stmt := range f.Stmt {
+		call, ok := unparen(stmt).(*build.CallExpr)
+		if !ok {
+			continue
+		}
+		if ident, ok := unparen(call.X).(*build.Ident); ok {
+			call.X = ident
+		}
+		f.Stmt[i] = call
+	}
 }
 
 // unparen returns e without the parentheses around it, which Bazel's syntax

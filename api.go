@@ -65,6 +65,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/albertocavalcante/go-bzlmod/registry"
 	"github.com/albertocavalcante/go-bzlmod/selection"
 )
 
@@ -202,11 +203,14 @@ func resolveModuleInternal(ctx context.Context, name, version string, opts Resol
 }
 
 func resolveModuleRaw(ctx context.Context, name, version string, opts ResolutionOptions) (*ResolutionList, error) {
+	// Bazel's Version identity and registry directory omit build metadata.
+	// Invalid input is unchanged by NormalizeVersion and rejected by the registry.
+	version = registry.NormalizeVersion(version)
 	reg := buildRegistry(opts)
 	resolver := &selectionResolver{registry: reg, options: opts}
 
 	// Fetch the module's MODULE.bazel from registry
-	moduleInfo, err := fetchModuleWithProgress(ctx, reg, name, version, opts.OnProgress)
+	moduleInfo, err := resolver.fetchModuleWithProgress(ctx, reg, name, version)
 	if err != nil {
 		return nil, fmt.Errorf("fetch module %s@%s: %w", name, version, err)
 	}
@@ -250,18 +254,14 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 		targetList := &ResolutionList{Modules: []ModuleToResolve{targetModule}}
 		checkModuleMetadata(ctx, reg, opts, targetList)
 		targetModule = targetList.Modules[0]
+		result.Warnings = append(result.Warnings, targetList.Warnings...)
 	}
 
 	// Apply Bazel compatibility checks to the target module as well.
 	if opts.BazelCompatibilityMode != BazelCompatibilityOff &&
 		opts.BazelVersion != "" &&
 		len(moduleInfo.BazelCompatibility) > 0 {
-		targetModule.BazelCompatibility = moduleInfo.BazelCompatibility
-		compatible, reason, _ := checkBazelCompatibility(opts.BazelVersion, moduleInfo.BazelCompatibility)
-		if !compatible {
-			targetModule.IsBazelIncompatible = true
-			targetModule.BazelIncompatibilityReason = reason
-		}
+		markModuleBazelCompatibility(&targetModule, moduleInfo.BazelCompatibility, opts.BazelVersion)
 	}
 
 	// RegistrySource includes its target, so trace its source as well as deps.
@@ -292,9 +292,7 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 		return nil, err
 	}
 	applyDeprecatedWarnings(targetList, opts)
-	if err := applyBazelCompatBehavior(targetList, opts); err != nil {
-		return nil, err
-	}
+	// Root compatibility was checked during resolution, including its warning.
 	result.Warnings = append(result.Warnings, targetList.Warnings...)
 
 	return result, nil

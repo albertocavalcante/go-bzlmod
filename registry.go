@@ -422,6 +422,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	if err := registry.ValidateModuleCoordinate(moduleName, version); err != nil {
 		return nil, err
 	}
+	version = registry.NormalizeVersion(version)
 	cacheKey := moduleName + "@" + version
 	logger := r.log()
 
@@ -437,10 +438,10 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 		// Record optional registry configuration before the module trace.
 		r.loadRegistryConfig(ctx)
 	}
-	path := fmt.Sprintf("%s/%s/%s/MODULE.bazel", basePath, moduleName, registry.NormalizeVersion(version))
+	path := fmt.Sprintf("%s/%s/%s/MODULE.bazel", basePath, moduleName, version)
 	url := r.baseURL + "/" + path
 	if r.externalCache != nil {
-		if data, found, err := r.externalCache.Get(ctx, moduleName, registry.NormalizeVersion(version)); err == nil && found {
+		if data, found, err := r.externalCache.Get(ctx, moduleName, version); err == nil && found {
 			// Parse and validate the cached content
 			moduleInfo, err := parseRegistryModuleFile(moduleName, version, data)
 			if err == nil {
@@ -457,7 +458,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	}
 
 	// 3. Fetch from the selected registry
-	path = fmt.Sprintf("%s/%s/%s/MODULE.bazel", basePath, moduleName, registry.NormalizeVersion(version))
+	path = fmt.Sprintf("%s/%s/%s/MODULE.bazel", basePath, moduleName, version)
 	url = r.baseURL + "/" + path
 	data, err := r.fetchRegistryFile(ctx, path, moduleName, version)
 	if err != nil {
@@ -477,7 +478,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	// 4. Store in external cache (errors ignored - don't break resolution)
 	if r.externalCache != nil {
 		// Best effort - don't fail resolution if cache write fails
-		_ = r.externalCache.Put(ctx, moduleName, registry.NormalizeVersion(version), data)
+		_ = r.externalCache.Put(ctx, moduleName, version, data)
 	}
 
 	// 5. Store in in-memory cache
@@ -506,6 +507,7 @@ func (r *registryClient) GetModuleSource(ctx context.Context, moduleName, versio
 	if err := registry.ValidateModuleCoordinate(moduleName, version); err != nil {
 		return nil, err
 	}
+	version = registry.NormalizeVersion(version)
 	cacheKey := moduleName + "@" + version + ":source"
 	logger := r.log()
 
@@ -518,7 +520,7 @@ func (r *registryClient) GetModuleSource(ctx context.Context, moduleName, versio
 	// Fetch from registry (with mirror fallback)
 	r.loadRegistryConfig(ctx)
 	basePath := registryModulesPath
-	path := fmt.Sprintf("%s/%s/%s/source.json", basePath, moduleName, registry.NormalizeVersion(version))
+	path := fmt.Sprintf("%s/%s/%s/source.json", basePath, moduleName, version)
 	url := r.baseURL + "/" + path
 
 	data, err := r.fetchRegistryFile(ctx, path, moduleName, version)

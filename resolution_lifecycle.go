@@ -41,10 +41,14 @@ func emitProgress(callback func(ProgressEvent), event ProgressEvent) {
 	}
 }
 
-func fetchModuleWithProgress(ctx context.Context, reg Registry, name, moduleVersion string, callback func(ProgressEvent)) (*ModuleInfo, error) {
+func (r *selectionResolver) fetchModuleWithProgress(ctx context.Context, reg Registry, name, moduleVersion string) (*ModuleInfo, error) {
+	callback := r.options.OnProgress
 	event := ProgressEvent{Type: ProgressModuleFetchStart, Module: name, Version: moduleVersion}
 	emitProgress(callback, event)
 	info, err := reg.GetModuleFile(ctx, name, moduleVersion)
+	if err == nil {
+		err = r.validateRepositoryNames(info)
+	}
 	event.Type = ProgressModuleFetchEnd
 	if err != nil {
 		event.Message = err.Error()

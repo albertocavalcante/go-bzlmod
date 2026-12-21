@@ -36,6 +36,11 @@ type Node struct {
 	// Key is the requesting module, value is the version they requested.
 	RequestedVersions map[ModuleKey]string
 
+	// RepositoryAliases maps a declared apparent repository name (the
+	// repo_name or the default module name) to the selected module key.
+	// Original-only edges in the unused-module view do not change this map.
+	RepositoryAliases map[string]ModuleKey
+
 	// Selection contains information about why this version was selected.
 	Selection *SelectionInfo
 

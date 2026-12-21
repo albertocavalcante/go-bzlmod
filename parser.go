@@ -39,6 +39,7 @@ const (
 	attributeCompatibilityLevel    = "compatibility_level"
 	attributeMaxCompatibilityLevel = "max_compatibility_level"
 	attributeDevDependency         = "dev_dependency"
+	attributeRepoName              = "repo_name"
 )
 
 // bazelCompatibilityPattern validates bazel_compatibility entries.
@@ -264,6 +265,10 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 
 			foundModule = true
 			info.Name = buildutil.String(call, "name")
+			info.RepoName = buildutil.String(call, attributeRepoName)
+			if err := validateUserRepoName(info.RepoName); err != nil {
+				return nil, err
+			}
 			info.Version = buildutil.String(call, attributeVersion)
 			if registryVersion != "" {
 				info.Version = registryVersion
@@ -301,13 +306,16 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 				Version:                  buildutil.String(call, attributeVersion),
 				MaxCompatibilityLevel:    maximum,
 				MaxCompatibilityLevelSet: maximumSet,
-				RepoName:                 buildutil.String(call, "repo_name"),
+				RepoName:                 buildutil.String(call, attributeRepoName),
 				DevDependency:            buildutil.Bool(call, attributeDevDependency),
 			}
 			if dep.Name == "" {
 				return nil, fmt.Errorf("bazel_dep requires name")
 			}
-			if buildutil.IsNone(call, "repo_name") {
+			if err := validateUserRepoName(dep.RepoName); err != nil {
+				return nil, err
+			}
+			if buildutil.IsNone(call, attributeRepoName) {
 				dep.IsNodepDep = true
 				info.NodepDependencies = append(info.NodepDependencies, dep)
 				continue
@@ -439,10 +447,10 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 	var stringsOnly, listsOnly []string
 	switch directive {
 	case directiveModule:
-		stringsOnly = []string{"name", attributeVersion}
+		stringsOnly = []string{"name", attributeVersion, attributeRepoName}
 		listsOnly = []string{"bazel_compatibility"}
 	case directiveBazelDep:
-		stringsOnly = []string{"name", attributeVersion, "repo_name"}
+		stringsOnly = []string{"name", attributeVersion, attributeRepoName}
 	case directiveSingleVersion:
 		stringsOnly = []string{attributeModuleName, attributeVersion, "registry"}
 	case directiveMultipleVersion:
@@ -476,7 +484,7 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 			continue
 		}
 		if slices.Contains(stringsOnly, name.Name) {
-			if directive == directiveBazelDep && name.Name == "repo_name" && buildutil.IsNone(call, "repo_name") {
+			if directive == directiveBazelDep && name.Name == attributeRepoName && buildutil.IsNone(call, attributeRepoName) {
 				continue
 			}
 			if _, ok := assign.RHS.(*build.StringExpr); !ok {
@@ -494,6 +502,18 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// The latest Bazel releases accept these user-provided repository names.
+// Older releases required an alphabetic initial character; the resolver
+// enforces that additional version-specific restriction.
+var userRepoNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+func validateUserRepoName(name string) error {
+	if name != "" && !userRepoNamePattern.MatchString(name) {
+		return &BadModuleError{Message: fmt.Sprintf("invalid user-provided repo name %q", name)}
 	}
 	return nil
 }

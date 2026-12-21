@@ -124,7 +124,7 @@ func lookupRegistry[T any](ctx context.Context, rc *registryChain, name, version
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	key := name + "@" + version
+	key := name + "@" + registry.NormalizeVersion(version)
 	value, _ := rc.moduleLocks.LoadOrStore(key, make(chan struct{}, 1))
 	lock := value.(chan struct{})
 	select {
@@ -190,7 +190,7 @@ func (rc *registryChain) GetRegistryForModule(moduleName string) string {
 func (rc *registryChain) GetRegistryForVersion(name, version string) string {
 	rc.moduleRegistryMu.RLock()
 	defer rc.moduleRegistryMu.RUnlock()
-	if index, ok := rc.moduleRegistry[name+"@"+version]; ok {
+	if index, ok := rc.moduleRegistry[name+"@"+registry.NormalizeVersion(version)]; ok {
 		return rc.clients[index].BaseURL()
 	}
 	return ""

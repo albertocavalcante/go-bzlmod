@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -39,18 +40,26 @@ func TestRegistryClientRequestsTheNormalizedVersionDirectory(t *testing.T) {
 	defer server.Close()
 
 	client := newRegistryClient(server.URL)
-	if _, err := client.GetModuleFile(context.Background(), "a", "1.1.0+previous"); err != nil {
-		t.Fatalf("GetModuleFile: %v", err)
-	}
-	if _, err := client.GetModuleSource(context.Background(), "a", "1.1.0+previous"); err != nil {
-		t.Fatalf("GetModuleSource: %v", err)
+	for _, coordinate := range []string{"1.1.0+previous", "1.1.0", "1.1.0+next"} {
+		info, err := client.GetModuleFile(context.Background(), "a", coordinate)
+		if err != nil || info.Version != "1.1.0" {
+			t.Fatalf("GetModuleFile(%s): info=%+v err=%v", coordinate, info, err)
+		}
+		if _, err := client.GetModuleSource(context.Background(), "a", coordinate); err != nil {
+			t.Fatalf("GetModuleSource: %v", err)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	counts := map[string]int{}
 	for _, p := range paths {
-		if p == "/modules/a/1.1.0+previous/MODULE.bazel" || p == "/modules/a/1.1.0+previous/source.json" {
+		counts[p]++
+		if strings.Contains(p, "+") {
 			t.Errorf("requested the literal build-metadata path %s (all: %v)", p, paths)
 		}
+	}
+	if counts["/modules/a/1.1.0/MODULE.bazel"] != 1 || counts["/modules/a/1.1.0/source.json"] != 1 {
+		t.Fatalf("equivalent coordinates should share the cache: %v", counts)
 	}
 }
 
@@ -66,11 +75,21 @@ func TestLocalRegistryReadsTheNormalizedVersionDirectory(t *testing.T) {
 		}
 	}
 	reg := newLocalRegistry(root)
-	if _, err := reg.GetModuleFile(context.Background(), "a", "1.1.0+previous"); err != nil {
+	first, err := reg.GetModuleFile(context.Background(), "a", "1.1.0+previous")
+	if err != nil {
 		t.Fatalf("GetModuleFile: %v", err)
 	}
-	if _, err := reg.GetModuleSource(context.Background(), "a", "1.1.0+previous"); err != nil {
+	second, err := reg.GetModuleFile(context.Background(), "a", "1.1.0")
+	if err != nil || first != second || first.Version != "1.1.0" {
+		t.Fatalf("local module identities: %+v, %+v, %v", first, second, err)
+	}
+	source, err := reg.GetModuleSource(context.Background(), "a", "1.1.0+previous")
+	if err != nil {
 		t.Fatalf("GetModuleSource: %v", err)
+	}
+	secondSource, err := reg.GetModuleSource(context.Background(), "a", "1.1.0")
+	if err != nil || source != secondSource {
+		t.Fatalf("equivalent local source identities: %+v, %+v, %v", source, secondSource, err)
 	}
 }
 
@@ -159,5 +178,56 @@ func TestExternalCacheKeyUsesTheNormalizedVersion(t *testing.T) {
 		if !strings.HasSuffix(k, "@1.1.0") {
 			t.Errorf("cache key %q is not the normalized version", k)
 		}
+	}
+}
+
+// A Bazel ModuleKey uses the normalized Version. Build metadata must not
+// create a second registry lookup or allow an equivalent coordinate to
+// acquire a different origin.
+func TestRegistryChainSharesNormalizedCoordinateOrigin(t *testing.T) {
+	var firstPresent atomic.Bool
+	var firstRequests atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstRequests.Add(1)
+		if firstPresent.Load() {
+			fmt.Fprint(w, normalizedModule)
+		} else {
+			http.NotFound(w, r)
+		}
+	}))
+	defer first.Close()
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, normalizedModule)
+	}))
+	defer second.Close()
+	chain, err := newRegistryChain([]string{first.URL, second.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, coordinate := range []string{"1.1.0+old", "1.1.0+new", "1.1.0"} {
+		info, err := chain.GetModuleFile(ctx, "a", coordinate)
+		if err != nil || info.Version != "1.1.0" {
+			t.Fatalf("coordinate %q: info=%+v err=%v", coordinate, info, err)
+		}
+		if got := chain.GetRegistryForVersion("a", coordinate); got != second.URL {
+			t.Errorf("coordinate %q: origin=%q, want %q", coordinate, got, second.URL)
+		}
+		firstPresent.Store(true)
+	}
+	if got := firstRequests.Load(); got != 1 {
+		t.Errorf("first registry requested %d times, want 1", got)
+	}
+}
+
+func TestRegistrySourceReportsCanonicalVersion(t *testing.T) {
+	files := map[string]string{"/modules/a/1.1.0/MODULE.bazel": normalizedModule}
+	result, err := Resolve(context.Background(), RegistrySource{Name: "a", Version: "1.1.0+previous"},
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := result.Module("a"); m == nil || m.Version != "1.1.0" || result.Graph.Root.Version != m.Version {
+		t.Fatalf("module = %+v; root = %v", m, result.Graph.Root)
 	}
 }

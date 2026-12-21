@@ -47,6 +47,17 @@ func Run(graph *DepGraph, overrides map[string]Override) (*Result, error) {
 // RunContext executes selection with cancellation between strategies and graph
 // nodes. It performs no IO and preserves Run's deterministic first-success order.
 func RunContext(ctx context.Context, graph *DepGraph, overrides map[string]Override) (*Result, error) {
+	return runContext(ctx, graph, overrides, false)
+}
+
+// RunBazelContext validates real MODULE.bazel dependency declarations in
+// addition to performing selection. The raw RunContext entry point also
+// accepts synthetic duplicate dep specs with no repository identity.
+func RunBazelContext(ctx context.Context, graph *DepGraph, overrides map[string]Override) (*Result, error) {
+	return runContext(ctx, graph, overrides, true)
+}
+
+func runContext(ctx context.Context, graph *DepGraph, overrides map[string]Override, validateRepositories bool) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -135,7 +146,7 @@ func RunContext(ctx context.Context, graph *DepGraph, overrides map[string]Overr
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		result, err := tryStrategy(ctx, graph, overrides, selectionGroups, strategy)
+		result, err := tryStrategy(ctx, graph, overrides, selectionGroups, strategy, validateRepositories)
 		if contextErr := ctx.Err(); contextErr != nil {
 			return nil, contextErr
 		}
@@ -162,16 +173,18 @@ func tryStrategy(
 	overrides map[string]Override,
 	selectionGroups map[ModuleKey]SelectionGroup,
 	strategy resolutionStrategy,
+	validateRepositories bool,
 ) (*Result, error) {
 	// Phase 1: Walk with nodep deps included (validation only).
 	// This validates that all nodep dependencies exist and have valid versions,
 	// but doesn't include them in the final resolved graph.
 	walkerPhase1 := &depGraphWalker{
-		ctx:             ctx,
-		oldGraph:        graph,
-		overrides:       overrides,
-		selectionGroups: selectionGroups,
-		ignoreNodepDeps: false, // Include nodep deps for validation
+		ctx:                  ctx,
+		oldGraph:             graph,
+		overrides:            overrides,
+		selectionGroups:      selectionGroups,
+		validateRepositories: validateRepositories,
+		ignoreNodepDeps:      false, // Include nodep deps for validation
 	}
 
 	// Run phase 1 to validate (we discard the result)
@@ -183,11 +196,12 @@ func tryStrategy(
 	// Phase 2: Walk without nodep deps (final pruning).
 	// Modules only reachable via nodep edges are excluded from final graph.
 	walkerPhase2 := &depGraphWalker{
-		ctx:             ctx,
-		oldGraph:        graph,
-		overrides:       overrides,
-		selectionGroups: selectionGroups,
-		ignoreNodepDeps: true, // Exclude nodep deps for pruning
+		ctx:                  ctx,
+		oldGraph:             graph,
+		overrides:            overrides,
+		selectionGroups:      selectionGroups,
+		validateRepositories: validateRepositories,
+		ignoreNodepDeps:      true, // Exclude nodep deps for pruning
 	}
 
 	resolvedGraph, bfsOrder, err := walkerPhase2.walk(strategy)
@@ -347,7 +361,8 @@ type depGraphWalker struct {
 	// ignoreNodepDeps when true excludes nodep dependencies from graph traversal.
 	// This is used in the second phase of two-phase walking to prune modules
 	// that are only reachable via nodep edges.
-	ignoreNodepDeps bool
+	ignoreNodepDeps      bool
+	validateRepositories bool
 }
 
 // walk traverses the graph from root, building a new graph with only reachable modules.
@@ -533,6 +548,24 @@ func (w *depGraphWalker) visit(key ModuleKey, module *Module, from *ModuleKey, m
 			key:         key,
 			compatLevel: module.CompatLevel,
 			dependent:   from,
+		}
+	}
+
+	// Bazel checks that distinct apparent repository names do not resolve
+	// to the same module coordinate within one consuming module. This must
+	// run during each candidate strategy so another strategy can succeed.
+	// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/Selection.java
+	if w.validateRepositories && len(module.Deps) > 1 {
+		seen := make(map[ModuleKey]bool, len(module.Deps))
+		for _, dep := range module.Deps {
+			depKey := dep.ToModuleKey()
+			if seen[depKey] {
+				return &SelectionError{
+					Code:    versionResolutionErrorCode,
+					Message: fmt.Sprintf("%v depends on %v at least twice; consider a multiple_version_override to depend on distinct versions", key, depKey),
+				}
+			}
+			seen[depKey] = true
 		}
 	}
 

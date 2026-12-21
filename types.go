@@ -23,6 +23,10 @@ type ModuleInfo struct {
 	// Name is the module name as declared in module(name = "...").
 	Name string `json:"name"`
 
+	// RepoName is the explicit apparent repository name declared by module().
+	// An empty value uses Name.
+	RepoName string `json:"repo_name,omitempty"`
+
 	// Version is the module version as declared in module(version = "...").
 	Version string `json:"version"`
 
@@ -183,6 +187,10 @@ type ResolutionList struct {
 	// Use this for bazel mod graph/explain equivalent functionality.
 	// Supports: Explain(), Path(), AllPaths(), ToJSON(), ToDOT(), ToText()
 	Graph *graph.Graph `json:"-"`
+
+	// Retain allowed yanks from selected modules hidden by graph visibility
+	// so that a lockfile snapshot does not depend on inspection options.
+	hiddenAllowedYanked []ModuleToResolve
 }
 
 // ModuleToResolve represents a module selected by dependency resolution.
@@ -262,10 +270,11 @@ type ModuleToResolve struct {
 	// It can describe archive, git_repository, or local_path sources.
 	Source *SourceInfo `json:"source,omitempty"`
 
-	// DependenciesUnknown reports a git or archive override resolved with
-	// UnfetchedSourceOverrides: its MODULE.bazel was not read, so it lists no
-	// dependencies, modules that only it requires are missing, and other
-	// modules may be listed at lower versions than Bazel selects.
+	// DependenciesUnknown reports a coordinate whose MODULE.bazel was not read.
+	// For UnfetchedSourceOverrides this can affect selection. IncludeUnusedModules
+	// may also show an original coordinate replaced before discovery by an
+	// override; its dependencies and registry are unknown, but it does not
+	// influence the selected graph.
 	DependenciesUnknown bool `json:"dependencies_unknown,omitempty"`
 }
 
@@ -515,7 +524,8 @@ type ResolutionOptions struct {
 
 	// AllowYankedVersions lists specific module@version pairs that are allowed
 	// even if yanked. Use "all" as special keyword to allow all yanked versions.
-	// Format: []string{"module@version", "other@1.0.0"} or []string{"all"}
+	// Format: []string{"module@version", "other@1.0.0"} or []string{"all"}.
+	// Comma-separated entries and version build-metadata aliases are accepted.
 	// Mirrors Bazel's --allow_yanked_versions flag.
 	AllowYankedVersions []string
 
@@ -566,8 +576,8 @@ type ResolutionOptions struct {
 	// This mirrors Bazel's --include_builtin flag for graph visibility.
 	IncludeBuiltinModules bool
 
-	// IncludeUnusedModules exposes modules from the unpruned post-selection
-	// graph, including versions made unused by MVS or override rules.
+	// IncludeUnusedModules exposes the reachable union of original and selected
+	// dependency edges, including coordinates replaced by MVS or overrides.
 	//
 	// This mirrors Bazel's --include_unused flag for graph visibility.
 	IncludeUnusedModules bool
