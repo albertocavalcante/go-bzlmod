@@ -46,7 +46,7 @@ From `e2e/`, run the offline saved-matrix suite, also checked in hosted CI:
 
 ```sh
 GO_BZLMOD_E2E_RELEASE_MATRIX=1 \
-go test -race -count=1 -timeout=5m -run '^TestE2E_BazelReleaseMatrix_VisibleGraphParity$' ./...
+go test -race -count=1 -timeout=10m -run '^TestE2E_BazelReleaseMatrix_VisibleGraphParity$' ./...
 ```
 
 Set `GO_BZLMOD_E2E_RELEASE_MATRIX_REGISTRY=file:///path/to/bazel-central-registry` to use an explicit

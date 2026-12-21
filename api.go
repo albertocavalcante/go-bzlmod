@@ -210,7 +210,7 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 	resolver := &selectionResolver{registry: reg, options: opts}
 
 	// Fetch the module's MODULE.bazel from registry
-	moduleInfo, err := fetchModuleWithProgress(ctx, reg, name, version, opts.OnProgress)
+	moduleInfo, err := resolver.fetchModuleWithProgress(ctx, reg, name, version)
 	if err != nil {
 		return nil, fmt.Errorf("fetch module %s@%s: %w", name, version, err)
 	}

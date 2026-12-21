@@ -249,7 +249,7 @@ bash scripts/install-bazel.sh /tmp/go-bzlmod-bazel
 GO_BZLMOD_E2E_BAZEL=/tmp/go-bzlmod-bazel/bazel bash scripts/check.sh e2e-live
 
 # Saved Bazel release matrix against the checked-in, hash-verified registry fixture:
-(cd e2e && GO_BZLMOD_E2E_RELEASE_MATRIX=1 go test -race -count=1 -timeout=5m -run '^TestE2E_BazelReleaseMatrix_VisibleGraphParity$' ./...)
+(cd e2e && GO_BZLMOD_E2E_RELEASE_MATRIX=1 go test -race -count=1 -timeout=10m -run '^TestE2E_BazelReleaseMatrix_VisibleGraphParity$' ./...)
 
 # Complete pinned local BCR corpus; see e2e/bcr_corpus_test.go for its revision:
 cd e2e

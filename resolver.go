@@ -314,9 +314,9 @@ func parseLocalPathOverrideModule(path string) (*ModuleInfo, error) {
 // https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java#L747).
 // Only local paths are read here. With unfetched, a git or archive override
 // stands in as a module without dependencies and stubbed reports it.
-func loadSourceOverride(override Override, unfetched bool) (info *ModuleInfo, stubbed bool, err error) {
+func (r *selectionResolver) loadSourceOverride(override Override) (info *ModuleInfo, stubbed bool, err error) {
 	if override.Type != overrideTypeLocalPath {
-		if unfetched {
+		if r.options.UnfetchedSourceOverrides {
 			return &ModuleInfo{}, true, nil
 		}
 		return nil, false, &UnsupportedInputError{Directive: override.Type + "_override"}
@@ -325,10 +325,13 @@ func loadSourceOverride(override Override, unfetched bool) (info *ModuleInfo, st
 		return nil, false, fmt.Errorf("local_path_override requires a nonempty path")
 	}
 	info, err = parseLocalPathOverrideModule(override.Path)
-	if err == nil && info.Name != override.ModuleName {
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Name != override.ModuleName {
 		return nil, false, &BadModuleError{Message: fmt.Sprintf("local override for %q declares module %q", override.ModuleName, info.Name)}
 	}
-	return info, false, err
+	return info, false, r.validateRepositoryNames(info)
 }
 
 // appendBuiltinDeps models ModuleThreadContext.buildModule (Bazel 9.0.0):
@@ -519,10 +522,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 			if override, ok := overrideMap[dep.Name]; ok {
 				switch override.Type {
 				case overrideTypeGit, overrideTypeLocalPath, overrideTypeArchive:
-					localModule, stubbed, err := loadSourceOverride(override, r.options.UnfetchedSourceOverrides)
-					if err == nil {
-						err = r.validateRepositoryNames(localModule)
-					}
+					localModule, stubbed, err := r.loadSourceOverride(override)
 					if err != nil {
 						cancel()
 						wg.Wait()
@@ -591,10 +591,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 						override.Registry,
 					)
 				}
-				moduleInfo, err := fetchModuleWithProgress(ctx, registryToUse, k.Name, k.Version, r.options.OnProgress)
-				if err == nil {
-					err = r.validateRepositoryNames(moduleInfo)
-				}
+				moduleInfo, err := r.fetchModuleWithProgress(ctx, registryToUse, k.Name, k.Version)
 				if err != nil {
 					select {
 					case errCh <- fmt.Errorf("fetch %s@%s: %w", k.Name, k.Version, err):

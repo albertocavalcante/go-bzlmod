@@ -39,6 +39,7 @@ const (
 	attributeCompatibilityLevel    = "compatibility_level"
 	attributeMaxCompatibilityLevel = "max_compatibility_level"
 	attributeDevDependency         = "dev_dependency"
+	attributeRepoName              = "repo_name"
 )
 
 // bazelCompatibilityPattern validates bazel_compatibility entries.
@@ -264,7 +265,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 
 			foundModule = true
 			info.Name = buildutil.String(call, "name")
-			info.RepoName = buildutil.String(call, "repo_name")
+			info.RepoName = buildutil.String(call, attributeRepoName)
 			if err := validateUserRepoName(info.RepoName); err != nil {
 				return nil, err
 			}
@@ -305,7 +306,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 				Version:                  buildutil.String(call, attributeVersion),
 				MaxCompatibilityLevel:    maximum,
 				MaxCompatibilityLevelSet: maximumSet,
-				RepoName:                 buildutil.String(call, "repo_name"),
+				RepoName:                 buildutil.String(call, attributeRepoName),
 				DevDependency:            buildutil.Bool(call, attributeDevDependency),
 			}
 			if dep.Name == "" {
@@ -314,7 +315,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 			if err := validateUserRepoName(dep.RepoName); err != nil {
 				return nil, err
 			}
-			if buildutil.IsNone(call, "repo_name") {
+			if buildutil.IsNone(call, attributeRepoName) {
 				dep.IsNodepDep = true
 				info.NodepDependencies = append(info.NodepDependencies, dep)
 				continue
@@ -446,10 +447,10 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 	var stringsOnly, listsOnly []string
 	switch directive {
 	case directiveModule:
-		stringsOnly = []string{"name", attributeVersion, "repo_name"}
+		stringsOnly = []string{"name", attributeVersion, attributeRepoName}
 		listsOnly = []string{"bazel_compatibility"}
 	case directiveBazelDep:
-		stringsOnly = []string{"name", attributeVersion, "repo_name"}
+		stringsOnly = []string{"name", attributeVersion, attributeRepoName}
 	case directiveSingleVersion:
 		stringsOnly = []string{attributeModuleName, attributeVersion, "registry"}
 	case directiveMultipleVersion:
@@ -483,7 +484,7 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 			continue
 		}
 		if slices.Contains(stringsOnly, name.Name) {
-			if directive == directiveBazelDep && name.Name == "repo_name" && buildutil.IsNone(call, "repo_name") {
+			if directive == directiveBazelDep && name.Name == attributeRepoName && buildutil.IsNone(call, attributeRepoName) {
 				continue
 			}
 			if _, ok := assign.RHS.(*build.StringExpr); !ok {
