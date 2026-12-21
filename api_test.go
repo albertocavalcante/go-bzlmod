@@ -842,14 +842,17 @@ func BenchmarkResolveFromContent_Complex(b *testing.B) {
 func TestResolve_EmptyContent(t *testing.T) {
 	ctx := context.Background()
 
-	// Empty string should fail parsing (no module() call)
-	_, err := ResolveContent(ctx, "", ResolutionOptions{})
-	if err == nil {
-		t.Error("Expected error for empty content, got nil")
+	// An empty root MODULE.bazel is valid: Bazel does not require module() there.
+	list, err := ResolveContent(ctx, "", ResolutionOptions{})
+	if err != nil {
+		t.Fatalf("ResolveContent(empty) error = %v", err)
+	}
+	if len(list.Modules) != 0 {
+		t.Errorf("Modules = %d; want 0", len(list.Modules))
 	}
 }
 
-// TestResolve_WhitespaceOnlyContent tests content with only whitespace
+// TestResolve_WhitespaceOnlyContent tests content with only whitespace (an empty root module)
 func TestResolve_WhitespaceOnlyContent(t *testing.T) {
 	ctx := context.Background()
 
@@ -862,9 +865,9 @@ func TestResolve_WhitespaceOnlyContent(t *testing.T) {
 	}
 
 	for _, content := range testCases {
-		_, err := ResolveContent(ctx, content, ResolutionOptions{})
-		if err == nil {
-			t.Errorf("Expected error for whitespace-only content %q, got nil", content)
+		// Whitespace is an empty root module, which Bazel accepts.
+		if _, err := ResolveContent(ctx, content, ResolutionOptions{}); err != nil {
+			t.Errorf("ResolveContent(%q) error = %v", content, err)
 		}
 	}
 }

@@ -1,9 +1,11 @@
 package gobzlmod
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -706,4 +708,93 @@ func containsAt(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+func TestParseRootModuleContent(t *testing.T) {
+	t.Run("dependencies only", func(t *testing.T) {
+		got, err := ParseRootModuleContent(`
+bazel_dep(name = "alpha", version = "1.0.0")
+bazel_dep(name = "beta", version = "2.0.0", dev_dependency = True)
+`)
+		if err != nil {
+			t.Fatalf("ParseRootModuleContent() error = %v", err)
+		}
+		if got.Name != "" || got.Version != "" {
+			t.Errorf("Name, Version = %q, %q; want both empty", got.Name, got.Version)
+		}
+		if len(got.Dependencies) != 2 || got.Dependencies[0].Name != "alpha" || got.Dependencies[1].Name != "beta" {
+			t.Errorf("Dependencies = %+v; want alpha and beta", got.Dependencies)
+		}
+	})
+
+	t.Run("overrides only", func(t *testing.T) {
+		got, err := ParseRootModuleContent(`
+single_version_override(module_name = "alpha", version = "1.2.3")
+local_path_override(module_name = "beta", path = "../beta")
+`)
+		if err != nil {
+			t.Fatalf("ParseRootModuleContent() error = %v", err)
+		}
+		if got.Name != "" || got.Version != "" {
+			t.Errorf("Name, Version = %q, %q; want both empty", got.Name, got.Version)
+		}
+		if len(got.Overrides) != 2 || got.Overrides[0].Type != "single_version" || got.Overrides[1].Type != overrideTypeLocalPath {
+			t.Errorf("Overrides = %+v; want single_version and local_path", got.Overrides)
+		}
+	})
+
+	t.Run("include is unsupported as in ParseModuleContent", func(t *testing.T) {
+		content := `include("//:more.MODULE.bazel")`
+		_, wantErr := ParseModuleContent(`module(name = "root")` + "\n" + content)
+		var want *UnsupportedInputError
+		if !errors.As(wantErr, &want) {
+			t.Fatalf("ParseModuleContent() error = %v; want *UnsupportedInputError", wantErr)
+		}
+		_, err := ParseRootModuleContent(content)
+		var got *UnsupportedInputError
+		if !errors.As(err, &got) || got.Directive != want.Directive {
+			t.Errorf("ParseRootModuleContent() error = %v; want *UnsupportedInputError for %q", err, want.Directive)
+		}
+	})
+
+	t.Run("empty file", func(t *testing.T) {
+		got, err := ParseRootModuleContent("")
+		if err != nil {
+			t.Fatalf("ParseRootModuleContent() error = %v", err)
+		}
+		if got.Name != "" || got.Version != "" || len(got.Dependencies) != 0 || len(got.Overrides) != 0 {
+			t.Errorf("got %+v; want an empty module", got)
+		}
+	})
+
+	t.Run("with module", func(t *testing.T) {
+		got, err := ParseRootModuleContent(`module(name = "root", version = "1.0.0")`)
+		if err != nil {
+			t.Fatalf("ParseRootModuleContent() error = %v", err)
+		}
+		if got.Name != "root" || got.Version != "1.0.0" {
+			t.Errorf("Name, Version = %q, %q; want root, 1.0.0", got.Name, got.Version)
+		}
+	})
+
+	t.Run("second module call", func(t *testing.T) {
+		_, err := ParseRootModuleContent(`module(name = "a")` + "\n" + `module(name = "b")`)
+		if err == nil || !strings.Contains(err.Error(), "can only be called once") {
+			t.Errorf("error = %v; want module() once error", err)
+		}
+	})
+
+	t.Run("module after another directive", func(t *testing.T) {
+		_, err := ParseRootModuleContent(`bazel_dep(name = "alpha", version = "1.0.0")` + "\n" + `module(name = "root")`)
+		if err == nil || !strings.Contains(err.Error(), "must be called before any other functions") {
+			t.Errorf("error = %v; want module() ordering error", err)
+		}
+	})
+}
+
+func TestParseModuleContentRequiresModule(t *testing.T) {
+	_, err := ParseModuleContent(`bazel_dep(name = "alpha", version = "1.0.0")`)
+	if err == nil || !strings.Contains(err.Error(), "no module() declaration found") {
+		t.Errorf("error = %v; want missing module() error", err)
+	}
 }

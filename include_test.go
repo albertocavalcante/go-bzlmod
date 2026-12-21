@@ -249,3 +249,14 @@ func TestContentSourceIncludeIsUnsupported(t *testing.T) {
 		t.Fatalf("included dependencies were not rejected explicitly: result=%v err=%v", result, err)
 	}
 }
+
+func TestResolveContentRootWithoutModule(t *testing.T) {
+	list, err := Resolve(context.Background(), ContentSource(discoveryDep("alpha", "1.0")),
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(includeRegistry, nil)))
+	if err != nil {
+		t.Fatalf("Resolve() error = %v", err)
+	}
+	if got := resolvedCoordinates(list); !slices.Contains(got, "alpha@1.0") {
+		t.Errorf("resolved %v; want alpha@1.0 among them", got)
+	}
+}

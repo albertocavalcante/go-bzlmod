@@ -30,7 +30,7 @@ func parseModuleFile(filename string, ignoreDev bool) (*ModuleInfo, error) {
 			return nil, err
 		}
 	}
-	return extractModuleInfo(f, "")
+	return extractModuleInfo(f, "", true)
 }
 
 func hasInclude(f *build.File) bool {

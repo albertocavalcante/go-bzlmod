@@ -140,7 +140,7 @@ func resolveInternal(ctx context.Context, moduleContent string, opts ResolutionO
 }
 
 func resolveContentRaw(ctx context.Context, moduleContent string, opts ResolutionOptions) (*ResolutionList, error) {
-	moduleInfo, err := ParseModuleContent(moduleContent)
+	moduleInfo, err := ParseRootModuleContent(moduleContent)
 	if err != nil {
 		return nil, fmt.Errorf("parse module content: %w", err)
 	}
