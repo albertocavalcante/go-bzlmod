@@ -125,8 +125,9 @@ such as strings, integers, `True`, `False` and `None`. It also supports string c
 limited literal `.format(...)` and `%` expressions, with strings capped at 4 KiB. Explicit list
 literals in calls are supported. Mutable list bindings and unsupported computed selecting inputs,
 such as loops that declare dependencies, produce `UnsupportedInputError` with source positions and
-included-file context when applicable. Registry modules ignore dev-only declarations and overrides,
-including a comprehension that declares only those.
+included-file context when applicable. Registry parsing skips comprehensions that declare only dev
+dependencies and overrides. During discovery, transitive dev dependencies and overrides do not
+participate in selection.
 
 The syntax APIs expose resolved arguments of top-level statements (including extension and toolchain
 declarations) to downstream syntax readers. Remaining computed expressions are left in the tree.
@@ -269,6 +270,7 @@ GOMAXPROCS=4 go test -run '^$' \
 | Workload                 | Scale                                                            | Measures                                                |
 | ------------------------ | ---------------------------------------------------------------- | ------------------------------------------------------- |
 | `ParseModuleScaling`     | 16, 128, 512 dependencies, with literals or constants            | Time, allocations, bytes/s                              |
+| `ResolvedSyntaxNesting`  | 128, 1024, 4096 nested format expressions                        | Full syntax parsing and constant folding cost           |
 | `ResolveSharedVersions`  | 25, 97, 385 selected modules with conflicting requested versions | Full resolution cost, transport requests/op, modules/op |
 | `SelectionLayered`       | 67, 259, 1027 candidates in layered graphs                       | Pure selection cost and candidates/op                   |
 | `SelectionFirstSuccess`  | 8, 14, 64 binary compatibility choices                           | Lazy strategy search with early success                 |
