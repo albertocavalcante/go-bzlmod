@@ -107,6 +107,36 @@ multiple_version_override(module_name="gamma", versions=(".".join(["1", "0"]), "
 	}
 }
 
+func TestModuleEvaluatorInactiveSourceOverrideAndLegacyURLs(t *testing.T) {
+	registry := t.TempDir()
+	writeEvaluatorFixture(t, registry, "modules/target/1.0/MODULE.bazel", `module(name="target", version="1.0")
+bazel_dep(name="".join(["le", "af"]), version="1.0")
+archive_override(module_name="leaf", urls="https://example.com/leaf.tar.gz")
+`)
+	writeEvaluatorFixture(t, registry, "modules/leaf/1.0/MODULE.bazel", `module(name="leaf", version="1.0")`)
+	ctx := context.Background()
+	options := []gobzlmod.Option{gobzlmod.WithRegistries(evaluatorRegistryURL(registry)), gobzlmod.WithModuleEvaluator(modulefile.EvaluateModule)}
+	result, err := gobzlmod.Resolve(ctx, gobzlmod.ContentSource(`bazel_dep(name="target", version="1.0")`), options...)
+	if err != nil || !result.HasModule("leaf") || !result.Module("target").Evaluated || result.Module("leaf").Version != "1.0" {
+		t.Fatalf("inactive evaluated override changed registry resolution: %+v, %v", result, err)
+	}
+	var bad *gobzlmod.BadModuleError
+	if _, err := gobzlmod.Resolve(ctx, gobzlmod.RegistrySource{Name: "target", Version: "1.0"}, options...); !errors.As(err, &bad) {
+		t.Fatalf("active registry target should reject scalar archive URLs: %v", err)
+	}
+	// Bazel 7.x accepts scalar archive URLs, including computed strings.
+	const legacy = `archive_override(module_name="leaf", urls="".join(["https://", "example.com/leaf.tar.gz"]))`
+	info, err := gobzlmod.ParseRootModuleContentWithEvaluator(ctx, legacy, "7.0.0", modulefile.EvaluateModule)
+	if err != nil || !info.Evaluated || len(info.Overrides) != 1 || !slices.Equal(info.Overrides[0].URLs, []string{"https://example.com/leaf.tar.gz"}) {
+		t.Fatalf("legacy computed URL was lost: %+v, %v", info, err)
+	}
+	// A call to a shadowed name is not a module() directive.
+	info, err = gobzlmod.ParseRootModuleContentWithEvaluator(ctx, "module = dict\nmodule(toolchains_to_register=[])\n", "9.4.0", modulefile.EvaluateModule)
+	if err != nil || !info.Evaluated || info.Name != "" {
+		t.Fatalf("shadowed module builtin should be evaluated: %+v, %v", info, err)
+	}
+}
+
 const evaluatorLiveEnv = "GO_BZLMOD_E2E_EVALUATOR_LIVE"
 
 // The saved archive covers two specific static workspaces. The computed root

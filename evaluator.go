@@ -63,21 +63,22 @@ func ParseRootModuleContentWithEvaluator(ctx context.Context, content, bazelVers
 // ParseModuleFileWithEvaluator is ParseModuleFile with an optional evaluator.
 // Includes are confined to the module directory.
 func ParseModuleFileWithEvaluator(ctx context.Context, filename, bazelVersion string, evaluator ModuleEvaluator) (*ModuleInfo, error) {
-	return parseEvaluatedFile(ctx, filename, false, true, bazelVersion, evaluator)
+	return parseEvaluatedFile(ctx, filename, false, true, false, bazelVersion, evaluator)
 }
 
 func parseEvaluatedContent(ctx context.Context, filename string, data []byte, registryVersion string, requireModule, ignoreDev, registryRoot bool, bazelVersion string, evaluator ModuleEvaluator) (*ModuleInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	info, err := parseModuleContentWithRegistryRole(filename, data, requireModule, registryVersion, registryRoot && evaluator != nil)
+	sourceOverrides := sourceOverridesForRole(registryVersion != "" && !registryRoot, bazelVersion)
+	info, err := parseModuleContentWithRegistryRole(filename, data, requireModule, registryVersion, registryRoot && evaluator != nil, sourceOverrides)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
 	if !shouldEvaluate(evaluator, err) {
 		return info, err
 	}
-	return evaluateModule(ctx, filename, data, registryVersion, requireModule, ignoreDev, bazelVersion, evaluator, nil)
+	return evaluateModule(ctx, filename, data, registryVersion, requireModule, ignoreDev, sourceOverrides, bazelVersion, evaluator, nil)
 }
 
 func shouldEvaluate(evaluator ModuleEvaluator, err error) bool {
@@ -85,7 +86,7 @@ func shouldEvaluate(evaluator ModuleEvaluator, err error) bool {
 	return evaluator != nil && errors.As(err, &unsupported)
 }
 
-func parseEvaluatedFile(ctx context.Context, filename string, ignoreDev, requireModule bool, bazelVersion string, evaluator ModuleEvaluator) (*ModuleInfo, error) {
+func parseEvaluatedFile(ctx context.Context, filename string, ignoreDev, requireModule, inactiveSourceOverrides bool, bazelVersion string, evaluator ModuleEvaluator) (*ModuleInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -93,7 +94,8 @@ func parseEvaluatedFile(ctx context.Context, filename string, ignoreDev, require
 	if err != nil {
 		return nil, err
 	}
-	info, err := parseModuleFileContent(filename, data, ignoreDev, requireModule)
+	sourceOverrides := sourceOverridesForRole(inactiveSourceOverrides, bazelVersion)
+	info, err := parseModuleFileContent(filename, data, ignoreDev, requireModule, sourceOverrides)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -107,7 +109,7 @@ func parseEvaluatedFile(ctx context.Context, filename string, ignoreDev, require
 	defer func() { _ = root.Close() }()
 
 	reader := &evaluationIncludeReader{fsys: root.FS(), ctx: ctx}
-	return evaluateModule(ctx, filename, data, "", requireModule, ignoreDev, bazelVersion, evaluator, reader.read)
+	return evaluateModule(ctx, filename, data, "", requireModule, ignoreDev, sourceOverrides, bazelVersion, evaluator, reader.read)
 }
 
 type evaluationIncludeReader struct {
@@ -184,6 +186,9 @@ func (o *evaluatorOutput) appendDirective(filename string, line, column int, dir
 		if filename != o.rootFilename {
 			return fmt.Errorf("evaluator emitted module() from an included file")
 		}
+		if err := validateModuleCallKeywords(call); err != nil {
+			return err
+		}
 	case directiveBazelDep:
 		position := &SourcePosition{File: filename, Line: line, Column: column}
 		if buildutil.IsNone(call, attributeRepoName) {
@@ -200,7 +205,7 @@ func (o *evaluatorOutput) appendDirective(filename string, line, column int, dir
 	return nil
 }
 
-func evaluateModule(ctx context.Context, filename string, data []byte, registryVersion string, requireModule, ignoreDev bool, bazelVersion string, evaluator ModuleEvaluator, readInclude func(string) (string, []byte, error)) (*ModuleInfo, error) {
+func evaluateModule(ctx context.Context, filename string, data []byte, registryVersion string, requireModule, ignoreDev bool, sourceOverrides sourceOverridePolicy, bazelVersion string, evaluator ModuleEvaluator, readInclude func(string) (string, []byte, error)) (*ModuleInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -219,7 +224,7 @@ func evaluateModule(ctx context.Context, filename string, data []byte, registryV
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	info, err := extractModuleInfo(output.file, registryVersion, requireModule, output.origins)
+	info, err := extractModuleInfo(output.file, registryVersion, requireModule, sourceOverrides, output.origins)
 	if err != nil {
 		return nil, fmt.Errorf("validate evaluator output: %w", err)
 	}

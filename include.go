@@ -23,10 +23,10 @@ func parseModuleFile(filename string, ignoreDev, requireModule bool) (*ModuleInf
 	if err != nil {
 		return nil, err
 	}
-	return parseModuleFileContent(filename, data, ignoreDev, requireModule)
+	return parseModuleFileContent(filename, data, ignoreDev, requireModule, sourceOverrideActive)
 }
 
-func parseModuleFileContent(filename string, data []byte, ignoreDev, requireModule bool) (*ModuleInfo, error) {
+func parseModuleFileContent(filename string, data []byte, ignoreDev, requireModule bool, sourceOverrides sourceOverridePolicy) (*ModuleInfo, error) {
 	f, err := parseStaticSyntax(filename, data)
 	if err != nil {
 		return nil, err
@@ -41,7 +41,7 @@ func parseModuleFileContent(filename string, data []byte, ignoreDev, requireModu
 			return nil, err
 		}
 	}
-	return extractModuleInfo(f, "", requireModule, origins)
+	return extractModuleInfo(f, "", requireModule, sourceOverrides, origins)
 }
 
 func hasInclude(f *build.File) bool {
