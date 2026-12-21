@@ -452,3 +452,86 @@ func TestRegistryComprehensionWithAHiddenDirectiveIsKept(t *testing.T) {
 		})
 	}
 }
+
+// Bazel's syntax check wants include() to have a string literal label and the
+// identifier True or False, so a name there is not resolved, in any mode.
+func TestIncludeArgumentsAreNotResolved(t *testing.T) {
+	const src = "D = True\nL = \"//:x.MODULE.bazel\"\ninclude(L, dev_dependency = D)\n"
+	if _, err := ParseRegistryModuleContent("module(name = 'm', version = '1')\n"+src, "1"); err == nil || errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("registry: err = %v, want a bad module error", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "MODULE.bazel"), []byte("module(name = 'm', version = '1')\n"+src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "x.MODULE.bazel"), []byte("bazel_dep(name = 'a', version = '1')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel")); err == nil {
+		t.Error("root: include with names was accepted")
+	}
+}
+
+// A literal longer than maxConstantLen is not a constant, and every use of a
+// constant counts against the file's budget, so a small file cannot make a
+// large result by using one value many times.
+func TestResolutionOutputIsBounded(t *testing.T) {
+	big := strings.Repeat("x", 300_000)
+	var b strings.Builder
+	fmt.Fprintf(&b, "N = %q\n", big)
+	for range 1000 {
+		b.WriteString("bazel_dep(name = 'a', version = N)\n")
+	}
+	f, err := ResolvedSyntax("MODULE.bazel", []byte(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(resolvedText(f)); n > 2*maxResolvedBytes {
+		t.Errorf("resolved file holds %d bytes of strings", n)
+	}
+
+	b.Reset()
+	b.WriteString("N = '" + strings.Repeat("y", 3000) + "'\n")
+	for range 2000 {
+		b.WriteString("bazel_dep(name = 'a', version = N)\n")
+	}
+	f, err = ResolvedSyntax("MODULE.bazel", []byte(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(resolvedText(f)); n > 2*maxResolvedBytes+10_000 {
+		t.Errorf("repeated use made %d bytes", n)
+	}
+
+	// The time is compared with the same file with a short N, so that a busy
+	// machine does not fail the test.
+	run := func(expr string, n int) time.Duration {
+		var b strings.Builder
+		fmt.Fprintf(&b, "N = %q\n", strings.Repeat("x", n))
+		for range 20_000 {
+			b.WriteString("bazel_dep(name = 'a', version = " + expr + ")\n")
+		}
+		start := time.Now()
+		if _, err := ResolvedSyntax("MODULE.bazel", []byte(b.String())); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+	for _, expr := range []string{`"{}".format(N)`, `"%s" % N`} {
+		short, long := run(expr, 10), run(expr, 300_000)
+		if long > 3*short+time.Second {
+			t.Errorf("%s repeated took %v with a long N, %v with a short one", expr, long, short)
+		}
+	}
+}
+
+// resolvedText is the total length of the string literals in f.
+func resolvedText(f *build.File) string {
+	var b strings.Builder
+	build.Walk(f, func(x build.Expr, _ []build.Expr) {
+		if s, ok := x.(*build.StringExpr); ok {
+			b.WriteString(s.Value)
+		}
+	})
+	return b.String()
+}

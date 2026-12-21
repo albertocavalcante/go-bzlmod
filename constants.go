@@ -4,12 +4,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/albertocavalcante/go-bzlmod-ast/buildutil"
 	"github.com/albertocavalcante/go-bzlmod-ast/third_party/buildtools/build"
 )
 
-// maxConstantLen bounds every string this file builds. Real MODULE.bazel
-// values are a few dozen bytes; the bound keeps a small file from making the
-// parser build a huge one by repeated doubling.
+// maxConstantLen bounds every string this file builds or treats as a constant.
+// Real MODULE.bazel values are a few dozen bytes; the bound keeps a small file
+// from making the parser build a huge one by repeated doubling.
 const maxConstantLen = 4096
 
 // resolveTopLevelConstants replaces, in the arguments of the statements of f,
@@ -34,9 +35,12 @@ const maxConstantLen = 4096
 //
 // Every node is looked at once, children before their parent, so the work is
 // linear in the size of the file; the text built while resolving is bounded
-// per string (maxConstantLen) and per file (maxResolvedBytes). A resolved value
-// takes the position of the name it replaces, so an error about it points at
-// the use.
+// per string (maxConstantLen) and per file (maxResolvedBytes), and every name
+// replaced by a string counts against the file's bound. A resolved value takes
+// the position of the name it replaces, so an error about it points at the use.
+//
+// The arguments of include() are left alone: Bazel's syntax check wants a
+// string literal label and True or False there, and a name is neither.
 func resolveTopLevelConstants(f *build.File) {
 	if hasStatementBazelRejects(f) {
 		return
@@ -46,7 +50,7 @@ func resolveTopLevelConstants(f *build.File) {
 		if assign, ok := f.Stmt[i].(*build.AssignExpr); ok && assign.Op == "=" {
 			assign.RHS = r.fold(assign.RHS)
 			if name, ok := assign.LHS.(*build.Ident); ok && r.bound[name.Name] == 1 && r.isLiteral(assign.RHS) {
-				if _, isList := assign.RHS.(*build.ListExpr); !isList {
+				if r.isConstant(assign.RHS) {
 					r.constants[name.Name] = assign.RHS
 				}
 			}
@@ -69,6 +73,9 @@ type resolver struct {
 // fold resolves the children of e, then e itself when it has become a literal
 // value, and returns the expression to use in its place.
 func (r *resolver) fold(e build.Expr) build.Expr {
+	if call, ok := e.(*build.CallExpr); ok && buildutil.FuncName(call) == directiveInclude {
+		return e
+	}
 	build.WalkOnce(e, func(child *build.Expr) {
 		switch p := e.(type) {
 		case *build.CallExpr:
@@ -169,6 +176,19 @@ func atUse(value, use build.Expr) build.Expr {
 	return value
 }
 
+// isConstant reports whether the value of a name may replace the name: a
+// literal that is neither a list (which can change after it is bound) nor a
+// string longer than maxConstantLen.
+func (r *resolver) isConstant(e build.Expr) bool {
+	switch e := e.(type) {
+	case *build.ListExpr:
+		return false
+	case *build.StringExpr:
+		return len(e.Value) <= maxConstantLen
+	}
+	return r.isLiteral(e)
+}
+
 // isLiteral reports whether e is a value that needs no evaluation. A list is
 // one when every element is, and the answer for each list is remembered, so that
 // the check of a list looks at its elements and not at everything below them.
@@ -204,6 +224,9 @@ func (r *resolver) eval(e build.Expr) build.Expr {
 	switch e := e.(type) {
 	case *build.Ident:
 		if value, ok := r.constants[e.Name]; ok {
+			if !r.charge(len(e.Name)) || !r.charge(textLen(value)) {
+				return nil
+			}
 			return value
 		}
 		if r.isLiteral(e) {
@@ -234,6 +257,23 @@ func (r *resolver) eval(e build.Expr) build.Expr {
 	return nil
 }
 
+// charge counts n bytes against the file's bound and reports whether they fit.
+func (r *resolver) charge(n int) bool {
+	if r.built+n > maxResolvedBytes {
+		return false
+	}
+	r.built += n
+	return true
+}
+
+// textLen is the length of the string a literal holds, and 0 for the others.
+func textLen(e build.Expr) int {
+	if s, ok := e.(*build.StringExpr); ok {
+		return len(s.Value)
+	}
+	return 0
+}
+
 // text returns a string literal of the concatenation of parts, or nil when it
 // would be longer than maxConstantLen or the file has built too much already.
 func (r *resolver) text(start build.Position, parts ...string) build.Expr {
@@ -241,10 +281,9 @@ func (r *resolver) text(start build.Position, parts ...string) build.Expr {
 	for _, p := range parts {
 		n += len(p)
 	}
-	if n > maxConstantLen || r.built+n > maxResolvedBytes {
+	if n > maxConstantLen || !r.charge(n) {
 		return nil
 	}
-	r.built += n
 	return &build.StringExpr{Start: start, Value: strings.Join(parts, "")}
 }
 
@@ -255,7 +294,7 @@ func (r *resolver) text(start build.Position, parts ...string) build.Expr {
 func literalText(e build.Expr) (string, bool) {
 	switch e := e.(type) {
 	case *build.StringExpr:
-		return e.Value, true
+		return e.Value, len(e.Value) <= maxConstantLen
 	case *build.LiteralExpr:
 		if strings.Contains(e.Token, "_") || (len(e.Token) > 1 && e.Token[0] == '0' && e.Token[1] >= '0' && e.Token[1] <= '9') {
 			return "", false
@@ -298,6 +337,9 @@ func (r *resolver) evalFormatCall(call *build.CallExpr) build.Expr {
 			rest = rest[2:]
 		case strings.HasPrefix(rest, "{}"):
 			if next == len(args) {
+				return nil
+			}
+			if out.Len()+len(args[next]) > maxConstantLen {
 				return nil
 			}
 			out.WriteString(args[next])
@@ -352,6 +394,9 @@ func (r *resolver) evalPercentFormat(e *build.BinaryExpr) build.Expr {
 		next++
 		text, ok := literalText(value)
 		if _, isInt := value.(*build.LiteralExpr); !ok || (format.Value[i] == 'd' && !isInt) {
+			return nil
+		}
+		if out.Len()+len(text) > maxConstantLen {
 			return nil
 		}
 		out.WriteString(text)
