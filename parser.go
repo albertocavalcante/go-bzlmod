@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -86,8 +87,13 @@ func ParseRootModuleContent(content string) (*ModuleInfo, error) {
 // that a registry serves. The version is the registry's coordinate and is
 // authoritative: module()'s own version, which may be computed, is not read.
 // Like the resolver, it ignores include() in such a module, where Bazel allows
-// none. Use ParseModuleContent when the coordinate is not known.
+// none, and a comprehension that declares only dev dependencies and overrides,
+// which Bazel ignores in such a module. The version must not be empty; use
+// ParseModuleContent when the coordinate is not known.
 func ParseRegistryModuleContent(content, version string) (*ModuleInfo, error) {
+	if version == "" {
+		return nil, errors.New("parse registry module: the version is required")
+	}
 	return parseModuleWithRegistryVersion("MODULE.bazel", []byte(content), version)
 }
 
@@ -108,12 +114,15 @@ func parseModuleContent(filename string, content []byte, requireModule bool, reg
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
-	if registryVersion != "" && hasInclude(f) {
-		if f, err = dropRegistryModuleIncludes(f); err != nil {
-			return nil, err
+	if registryVersion != "" {
+		if hasInclude(f) {
+			if f, err = dropRegistryModuleIncludes(f); err != nil {
+				return nil, err
+			}
 		}
+		f = dropIgnoredComprehensions(f)
 	}
-	info, err := extractModuleInfo(f, registryVersion, requireModule)
+	info, err := extractModuleInfo(f, registryVersion, requireModule, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +137,35 @@ func parseModuleContent(filename string, content []byte, requireModule bool, reg
 //
 // Reference: ModuleFileGlobals.java
 // See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
-func extractModuleInfo(f *build.File, registryVersion string, requireModule bool) (*ModuleInfo, error) {
+//
+// origins names the included file each statement of f came from; a statement
+// of the parsed file itself is not in it.
+func extractModuleInfo(f *build.File, registryVersion string, requireModule bool, origins map[build.Expr]string) (*ModuleInfo, error) {
+	info, err := extractModuleInfoFrom(f, registryVersion, requireModule)
+	var u *UnsupportedInputError
+	if errors.As(err, &u) && u.at != nil && len(origins) > 0 {
+		for _, stmt := range f.Stmt {
+			if file, ok := origins[stmt]; ok && holds(stmt, u.at) {
+				u.File = file
+				break
+			}
+		}
+	}
+	return info, err
+}
+
+// holds reports whether target is root or part of it.
+func holds(root, target build.Expr) bool {
+	found := false
+	build.Walk(root, func(x build.Expr, _ []build.Expr) {
+		if x == target {
+			found = true
+		}
+	})
+	return found
+}
+
+func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule bool) (*ModuleInfo, error) {
 	if err := validateDirectivePlacement(f); err != nil {
 		return nil, err
 	}
@@ -469,6 +506,7 @@ func unsupportedAt(at build.Expr, u UnsupportedInputError) *UnsupportedInputErro
 	if at != nil {
 		start, _ := at.Span()
 		u.Line, u.Column = start.Line, start.LineRune
+		u.at = at
 	}
 	return &u
 }

@@ -2,7 +2,11 @@ package gobzlmod
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -15,7 +19,7 @@ DEV = True
 NOT_DEV = False
 LEVEL = -1
 REPO = None
-NAMES = ["a", "b"]
+NAME_A = "a"
 PREFIX = "rules_"
 NAME = PREFIX + "cc"
 module(name = "m", version = VERSION)
@@ -23,7 +27,7 @@ bazel_dep(name = NAME, version = VERSION, dev_dependency = DEV)
 bazel_dep(name = "x", version = "1", dev_dependency = NOT_DEV, max_compatibility_level = LEVEL)
 bazel_dep(name = "y", version = "(" + VERSION + ")", repo_name = REPO)
 bazel_dep(name = "z", version = "1." + "0")
-multiple_version_override(module_name = "x", versions = NAMES)
+multiple_version_override(module_name = "x", versions = [NAME_A, "b"])
 `
 	info, err := ParseModuleContent(src)
 	if err != nil {
@@ -128,5 +132,180 @@ func TestParseRegistryModuleContentIgnoresAComputedModuleVersion(t *testing.T) {
 	info, err := ParseRegistryModuleContent(src, "2.0")
 	if err != nil || info.Name != "m" || info.Version != "2.0" || len(info.Dependencies) != 1 {
 		t.Fatalf("info=%+v err=%v", info, err)
+	}
+}
+
+// A name bound to a list is never resolved: the list may change after the
+// binding, and a stale value would be returned as if it were final.
+func TestNamesBoundToListsAreNotResolved(t *testing.T) {
+	for name, src := range map[string]string{
+		"append":            "L = ['1']\nL.append('2')\n",
+		"index assignment":  "L = ['1']\nL[0] = '9'\n",
+		"pop":               "L = ['1', '2']\nL.pop()\n",
+		"nested mutation":   "L = ['1']\nK = [L, 'x']\nK[0].extend(['2'])\n",
+		"never mutated too": "L = ['1']\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseRootModuleContent(src + "multiple_version_override(module_name = 'a', versions = L)\n")
+			var u *UnsupportedInputError
+			if !errors.As(err, &u) || u.Attribute != "versions" {
+				t.Fatalf("err = %v, want unsupported versions", err)
+			}
+		})
+	}
+	info, err := ParseRootModuleContent("S = '1'\nmultiple_version_override(module_name = 'a', versions = [S, '2'])\n")
+	if err != nil || !reflect.DeepEqual(info.Overrides[0].Versions, []string{"1", "2"}) {
+		t.Fatalf("literal list with a constant element: info=%+v err=%v", info, err)
+	}
+}
+
+// Integers are formatted as Starlark prints them, not copied from the source.
+func TestFormattedIntegersAreDecimal(t *testing.T) {
+	info, err := ParseRootModuleContent("bazel_dep(name = 'a', version = '1.%s' % 0x10)\nbazel_dep(name = 'b', version = '{}'.format(0o10))\nbazel_dep(name = 'c', version = '%d' % 7)\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range info.Dependencies {
+		got = append(got, d.Version)
+	}
+	if want := []string{"1.16", "8", "7"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("versions = %v, want %v", got, want)
+	}
+	for _, bad := range []string{"010", "1_0", "99999999999999999999"} {
+		if _, err := ParseRootModuleContent("bazel_dep(name = 'a', version = '%s' % " + bad + ")\n"); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("%s: err = %v, want unsupported", bad, err)
+		}
+	}
+}
+
+// A small file must not be able to make the parser build a huge string.
+func TestStringGrowthIsBounded(t *testing.T) {
+	var doubling strings.Builder
+	doubling.WriteString("X0 = 'ab'\n")
+	for i := 1; i <= 24; i++ {
+		fmt.Fprintf(&doubling, "X%d = X%d + X%d\n", i, i-1, i-1)
+	}
+	big := strings.Repeat("a", 3000)
+	for name, src := range map[string]string{
+		"concatenation": doubling.String() + "bazel_dep(name = 'a', version = X24)\n",
+		"format":        "X = '" + big + "'\nbazel_dep(name = 'a', version = '{}{}'.format(X, X))\n",
+		"percent":       "X = '" + big + "'\nbazel_dep(name = 'a', version = '%s%s' % (X, X))\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseRootModuleContent(src)
+			if !errors.Is(err, errors.ErrUnsupported) {
+				t.Fatalf("err = %v, want unsupported", err)
+			}
+		})
+	}
+	// Under the cap still resolves.
+	if _, err := ParseRootModuleContent("X = '" + strings.Repeat("a", 2000) + "'\nbazel_dep(name = 'a', version = X + X)\n"); err != nil {
+		t.Errorf("4000 bytes: %v", err)
+	}
+}
+
+// Behavior of the formatters at their edges, each of which Starlark treats
+// differently from a naive reading.
+func TestFormatEdges(t *testing.T) {
+	info, err := ParseRootModuleContent("bazel_dep(name = 'a', version = '{{}}{}'.format('x'))\nbazel_dep(name = 'b', version = '100%% %s' % 'x')\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Dependencies[0].Version; got != "{}x" {
+		t.Errorf("escaped braces: %q", got)
+	}
+	if got := info.Dependencies[1].Version; got != "100% x" {
+		t.Errorf("escaped percent: %q", got)
+	}
+	for _, bad := range []string{`"a".format("b")`, `"a" % ("b",)`, `"%s" % ("a", "b")`, `"{}".format("a", "b")`, `"{".format()`} {
+		_, err := ParseRootModuleContent("bazel_dep(name = 'a', version = " + bad + ")\n")
+		if !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("%s: err = %v, want unsupported", bad, err)
+		}
+	}
+	// Tuple binding is not a single-name binding.
+	_, err = ParseRootModuleContent("A, B = '1', '2'\nbazel_dep(name = 'a', version = A)\n")
+	if !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("tuple binding: err = %v, want unsupported", err)
+	}
+}
+
+// An error about a resolved name points at where the name is used.
+func TestPositionIsTheUseNotTheBinding(t *testing.T) {
+	_, err := ParseRootModuleContent("V = None\n\nbazel_dep(name = 'a', version = V)\n")
+	var u *UnsupportedInputError
+	if !errors.As(err, &u) || u.Line != 3 || u.Column != 33 {
+		t.Fatalf("err = %v, want line 3, column 33", err)
+	}
+}
+
+// An error from an included file names that file, because its line numbers
+// are its own.
+func TestUnsupportedInputInAnIncludedFileNamesTheFile(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("MODULE.bazel", "module(name = 'm', version = '1')\n\n\ninclude('//:deps.MODULE.bazel')\n")
+	write("deps.MODULE.bazel", "bazel_dep(name = 'a', version = 'x'.upper())\n")
+	_, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel"))
+	var u *UnsupportedInputError
+	if !errors.As(err, &u) {
+		t.Fatalf("err = %v, want unsupported input", err)
+	}
+	if u.File != "deps.MODULE.bazel" || u.Line != 1 || !strings.Contains(u.Error(), "deps.MODULE.bazel") {
+		t.Errorf("File=%q Line=%d err=%v", u.File, u.Line, u)
+	}
+}
+
+// Bazel ignores a registry module's dev dependencies and its overrides, so a
+// comprehension that declares only those changes nothing in a registry
+// module; in a root module it stays unsupported.
+func TestRegistryModuleIgnoresDevOnlyComprehensions(t *testing.T) {
+	src := `
+module(name = "m", version = "1")
+bazel_dep(name = "real", version = "1")
+[
+    [
+        bazel_dep(name = "nested_%s" % folder, version = "0.0.0", dev_dependency = True),
+        local_path_override(module_name = "nested_%s" % folder, path = folder),
+    ]
+    for folder in ["a", "b"]
+]
+[
+    (
+        bazel_dep(name = name, dev_dependency = True),
+        local_path_override(module_name = name, path = path),
+    )
+    for name, path in [("x", "p")]
+]
+`
+	info, err := ParseRegistryModuleContent(src, "1")
+	if err != nil || len(info.Dependencies) != 1 || info.Dependencies[0].Name != "real" {
+		t.Fatalf("registry: info=%+v err=%v", info, err)
+	}
+	if _, err := ParseRootModuleContent(src); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("root: err = %v, want unsupported", err)
+	}
+	for name, body := range map[string]string{
+		"not dev":          `[bazel_dep(name = n, version = "1") for n in ["a"]]`,
+		"dev is False":     `[bazel_dep(name = n, version = "1", dev_dependency = False) for n in ["a"]]`,
+		"dev is computed":  `[bazel_dep(name = n, version = "1", dev_dependency = d) for n in ["a"] for d in [True]]`,
+		"something else":   `[[bazel_dep(name = n, version = "1", dev_dependency = True), register_toolchains(n)] for n in ["a"]]`,
+		"mixed with a dep": `[[bazel_dep(name = n, version = "1", dev_dependency = True), bazel_dep(name = "q", version = "1")] for n in ["a"]]`,
+	} {
+		_, err := ParseRegistryModuleContent("module(name = 'm', version = '1')\n"+body+"\n", "1")
+		if !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("%s: err = %v, want unsupported", name, err)
+		}
+	}
+}
+
+func TestParseRegistryModuleContentNeedsAVersion(t *testing.T) {
+	if _, err := ParseRegistryModuleContent("module(name = 'm', version = '1')\n", ""); err == nil {
+		t.Fatal("an empty version was accepted")
 	}
 }

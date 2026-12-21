@@ -1,12 +1,16 @@
 package gobzlmod
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/albertocavalcante/go-bzlmod-ast/third_party/buildtools/build"
 )
+
+// maxConstantLen bounds every string this file builds. Real MODULE.bazel
+// values are a few dozen bytes; the bound keeps a small file from making the
+// parser build a huge one by repeated doubling.
+const maxConstantLen = 4096
 
 // resolveTopLevelConstants replaces, in the keyword arguments of the
 // directives this package reads, a name that Bazel would evaluate to a literal
@@ -19,11 +23,21 @@ import (
 //
 // Only what can be known without evaluating anything is resolved: a name bound
 // exactly once in the whole file, by a top-level statement, to a string, an
-// integer, True, False, None, a list of such values, or the concatenation of
-// strings; used after that statement. A name bound twice, inside an if or a
-// loop, as a parameter or by load(), or used before its statement, is left as
-// it is and ends up as an unsupported input like any other computed value.
+// integer, True, False or None, or to a concatenation or a "{}".format() or %
+// of those, used after that statement. A name bound to a list is not resolved,
+// because a list can change after it is bound; a list literal written in the
+// call itself is, with its elements resolved. A name bound twice, by a
+// comprehension, as a tuple, or used before its statement, is left as it is
+// and ends up as an unsupported input like any other computed value. A file
+// with a for, if, def, lambda or load statement, which Bazel does not allow in
+// a MODULE.bazel, resolves nothing.
+//
+// A resolved value takes the position of the name it replaces, so an error
+// about it points at the use.
 func resolveTopLevelConstants(f *build.File) {
+	if hasStatementBazelRejects(f) {
+		return
+	}
 	bound := bindingCounts(f)
 	constants := map[string]build.Expr{}
 	for _, stmt := range f.Stmt {
@@ -33,14 +47,15 @@ func resolveTopLevelConstants(f *build.File) {
 			if !ok || s.Op != "=" || bound[name.Name] != 1 {
 				continue
 			}
-			if value := evalLiteral(s.RHS, constants); value != nil {
+			value := evalLiteral(s.RHS, constants)
+			if _, isList := value.(*build.ListExpr); value != nil && !isList {
 				constants[name.Name] = value
 			}
 		case *build.CallExpr:
 			for _, arg := range s.List {
 				if assign, ok := arg.(*build.AssignExpr); ok && assign.Op == "=" {
 					if value := evalLiteral(assign.RHS, constants); value != nil {
-						assign.RHS = value
+						assign.RHS = atUse(value, assign.RHS)
 					}
 				}
 			}
@@ -48,9 +63,22 @@ func resolveTopLevelConstants(f *build.File) {
 	}
 }
 
-// bindingCounts counts how often each name is bound anywhere in the file:
-// by assignment (also augmented), a for loop or comprehension, a function
-// parameter or name, or load().
+// hasStatementBazelRejects reports whether f has a statement that Bazel's
+// syntax check refuses in a MODULE.bazel (for, if, def, lambda, load). Such a
+// file is not one Bazel loads, so nothing in it is resolved.
+func hasStatementBazelRejects(f *build.File) bool {
+	found := false
+	build.Walk(f, func(x build.Expr, _ []build.Expr) {
+		switch x.(type) {
+		case *build.ForStmt, *build.IfStmt, *build.DefStmt, *build.LambdaExpr, *build.LoadStmt:
+			found = true
+		}
+	})
+	return found
+}
+
+// bindingCounts counts how often each name is bound anywhere in the file: by
+// assignment (also augmented, and tuple) or as a comprehension variable.
 func bindingCounts(f *build.File) map[string]int {
 	counts := map[string]int{}
 	var bindNames func(build.Expr)
@@ -68,10 +96,6 @@ func bindingCounts(f *build.File) map[string]int {
 			}
 		case *build.ParenExpr:
 			bindNames(e.X)
-		case *build.UnaryExpr: // *args, **kwargs
-			bindNames(e.X)
-		case *build.AssignExpr: // a parameter with a default
-			bindNames(e.LHS)
 		}
 	}
 	build.Walk(f, func(x build.Expr, stack []build.Expr) {
@@ -82,48 +106,36 @@ func bindingCounts(f *build.File) map[string]int {
 				if _, isCall := stack[len(stack)-1].(*build.CallExpr); isCall {
 					return
 				}
-				if _, isFunc := parameterOf(stack[len(stack)-1], x); isFunc {
-					return // counted with the function
-				}
 			}
 			bindNames(x.LHS)
 		case *build.ForClause:
 			bindNames(x.Vars)
-		case *build.ForStmt:
-			bindNames(x.Vars)
-			for _, p := range x.Params {
-				bindNames(p)
-			}
-		case *build.DefStmt:
-			counts[x.Name]++
-			for _, p := range x.Params {
-				bindNames(p)
-			}
-		case *build.LambdaExpr:
-			for _, p := range x.Params {
-				bindNames(p)
-			}
-		case *build.LoadStmt:
-			for _, to := range x.To {
-				counts[to.Name]++
-			}
 		}
 	})
 	return counts
 }
 
-// parameterOf reports whether assign is a default-valued parameter of the
-// function-like parent.
-func parameterOf(parent build.Expr, assign *build.AssignExpr) (params []build.Expr, ok bool) {
-	switch p := parent.(type) {
-	case *build.DefStmt:
-		params = p.Params
-	case *build.LambdaExpr:
-		params = p.Params
-	default:
-		return nil, false
+// atUse returns value as a new node that starts where use does.
+func atUse(value, use build.Expr) build.Expr {
+	pos, _ := use.Span()
+	switch v := value.Copy().(type) {
+	case *build.StringExpr:
+		v.Start = pos
+		return v
+	case *build.LiteralExpr:
+		v.Start = pos
+		return v
+	case *build.Ident:
+		v.NamePos = pos
+		return v
+	case *build.ListExpr:
+		v.Start = pos
+		return v
+	case *build.UnaryExpr:
+		v.OpStart = pos
+		return v
 	}
-	return params, slices.ContainsFunc(params, func(e build.Expr) bool { return e == build.Expr(assign) })
+	return value
 }
 
 // evalLiteral returns the literal e stands for, or nil. The result is a new
@@ -167,7 +179,7 @@ func evalLiteral(e build.Expr, constants map[string]build.Expr) build.Expr {
 		}
 		left, lok := evalLiteral(e.X, constants).(*build.StringExpr)
 		right, rok := evalLiteral(e.Y, constants).(*build.StringExpr)
-		if e.Op == "+" && lok && rok {
+		if e.Op == "+" && lok && rok && len(left.Value)+len(right.Value) <= maxConstantLen {
 			return &build.StringExpr{Start: left.Start, Value: left.Value + right.Value}
 		}
 	}
@@ -175,14 +187,19 @@ func evalLiteral(e build.Expr, constants map[string]build.Expr) build.Expr {
 }
 
 // literalText is the text a string or integer literal contributes to a
-// formatted string, and false for anything else.
+// formatted string, and false for anything else. An integer is printed in
+// decimal whatever base it was written in; the forms Starlark does not accept
+// (leading zeros, underscores) and those that do not fit an int64 are refused.
 func literalText(e build.Expr) (string, bool) {
 	switch e := e.(type) {
 	case *build.StringExpr:
 		return e.Value, true
 	case *build.LiteralExpr:
-		if _, err := strconv.ParseInt(e.Token, 0, 64); err == nil {
-			return e.Token, true
+		if strings.Contains(e.Token, "_") || (len(e.Token) > 1 && e.Token[0] == '0' && e.Token[1] >= '0' && e.Token[1] <= '9') {
+			return "", false
+		}
+		if n, err := strconv.ParseInt(e.Token, 0, 64); err == nil {
+			return strconv.FormatInt(n, 10), true
 		}
 	}
 	return "", false
@@ -211,6 +228,8 @@ func evalFormatCall(call *build.CallExpr, constants map[string]build.Expr) build
 	next := 0
 	for rest := format.Value; rest != ""; {
 		switch {
+		case out.Len() > maxConstantLen:
+			return nil
 		case strings.HasPrefix(rest, "{{"), strings.HasPrefix(rest, "}}"):
 			out.WriteByte(rest[0])
 			rest = rest[2:]
@@ -228,7 +247,7 @@ func evalFormatCall(call *build.CallExpr, constants map[string]build.Expr) build
 			rest = rest[1:]
 		}
 	}
-	if next != len(args) {
+	if next != len(args) || out.Len() > maxConstantLen {
 		return nil
 	}
 	return &build.StringExpr{Start: format.Start, Value: out.String()}
@@ -248,6 +267,9 @@ func evalPercentFormat(e *build.BinaryExpr, constants map[string]build.Expr) bui
 	var out strings.Builder
 	next := 0
 	for i := 0; i < len(format.Value); i++ {
+		if out.Len() > maxConstantLen {
+			return nil
+		}
 		if format.Value[i] != '%' {
 			out.WriteByte(format.Value[i])
 			continue
@@ -271,7 +293,7 @@ func evalPercentFormat(e *build.BinaryExpr, constants map[string]build.Expr) bui
 		}
 		out.WriteString(text)
 	}
-	if next != len(operands) {
+	if next != len(operands) || out.Len() > maxConstantLen {
 		return nil
 	}
 	return &build.StringExpr{Start: format.Start, Value: out.String()}

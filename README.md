@@ -74,10 +74,12 @@ Use `ParseRegistryModuleContent` when the module comes from a registry and its v
 is authoritative, so a computed `module(version = ...)` is not an obstacle.
 
 A MODULE.bazel is Starlark, and the parser reads it without evaluating it. A name bound once at the top level to a
-literal (a string, integer, `True`, `False`, `None`, a list of those, a concatenation of strings, or a `"{}".format(...)`
-or `%` of them) is replaced by that literal where a directive uses it. Anything else that is computed, such as a loop
-that declares dependencies, is an `UnsupportedInputError` that names the directive and the line and column; a value is
-never guessed.
+literal (a string, integer, `True`, `False`, `None`, a concatenation of strings, or a `"{}".format(...)` or `%` of
+them; strings are capped at 4 KiB) is replaced by that literal where a directive uses it. A name bound to a list is
+not, because a list can change after it is bound; a list written in the call itself is read. Anything else that is
+computed, such as a loop that declares dependencies, is an `UnsupportedInputError` that names the directive, the
+line and column, and the included file when the construct is in one; a value is never guessed. For a module from a
+registry, a comprehension that declares only dev dependencies and overrides is ignored, as Bazel ignores both there.
 
 `FileSource` and `ContentSource` resolve a root as Bazel reads it, with or without `module()`. An empty or
 whitespace-only root therefore resolves to an empty graph instead of failing. `ParseModuleFile` and the
@@ -104,7 +106,7 @@ order; selection honors context cancellation.
 | Used `git_override` / `archive_override`                            | `errors.ErrUnsupported`; `WithUnfetchedSourceOverrides` keeps them with unknown deps                      |
 | `include` in FileSource and `local_path_override` targets           | Followed as Bazel does: main-repository labels, no cycles, no `module()` in an included file              |
 | `include` in a registry module                                      | `dev_dependency` includes ignored, as in Bazel; any other include is a `BadModuleError`                   |
-| `include` in `ContentSource`, computed selecting arguments, aliases | Returns `errors.ErrUnsupported`; no silent empty dependency result                                        |
+| `include` in `ContentSource`, computed selecting arguments, aliases | `errors.ErrUnsupported` with line and column; names bound once to a literal are resolved, never guessed  |
 | Module extension and toolchain declarations                         | Not evaluated; their generated repositories are outside the resolved graph                                |
 | Bazel version emulation                                             | Optional `WithBazelVersion`; uses the checked-in `MODULE.tools` table, with custom lookup/transform hooks |
 | Compatibility levels                                                | Legacy behavior without a Bazel version; ignored for the 8.6 branch and 9.1+, retained in the 9.0 branch  |

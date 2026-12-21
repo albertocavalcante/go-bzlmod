@@ -3,6 +3,8 @@ package gobzlmod
 import (
 	"errors"
 	"fmt"
+
+	"github.com/albertocavalcante/go-bzlmod-ast/third_party/buildtools/build"
 )
 
 // Sentinel errors for common registry failures.
@@ -29,6 +31,12 @@ type UnsupportedInputError struct {
 	// Line and Column locate the construct in the input, counting from 1.
 	// Both are zero when the position is not known.
 	Line, Column int
+	// File names the included file the construct is in, as the include()
+	// label's path. It is empty for the file that was parsed itself.
+	File string
+
+	// at is the expression the error is about, to tell which file it is in.
+	at build.Expr
 }
 
 func (e *UnsupportedInputError) Error() string {
@@ -41,7 +49,10 @@ func (e *UnsupportedInputError) Error() string {
 	default:
 		msg = "unsupported MODULE.bazel directive: " + e.Directive
 	}
-	if e.Line > 0 {
+	switch {
+	case e.Line > 0 && e.File != "":
+		msg += fmt.Sprintf(" (%s, line %d, column %d)", e.File, e.Line, e.Column)
+	case e.Line > 0:
 		msg += fmt.Sprintf(" (line %d, column %d)", e.Line, e.Column)
 	}
 	return msg
