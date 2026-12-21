@@ -308,7 +308,7 @@ func parseLocalPathWithEvaluator(ctx context.Context, path string, opts Resoluti
 	if info.IsDir() {
 		moduleFile = filepath.Join(path, "MODULE.bazel")
 	}
-	return parseEvaluatedFile(ctx, moduleFile, true, true, opts.BazelVersion, opts.ModuleEvaluator) // a non-root module skips dev_dependency includes
+	return parseEvaluatedFile(ctx, moduleFile, true, true, true, opts.BazelVersion, opts.ModuleEvaluator) // a non-root module skips dev_dependency includes
 }
 
 // loadSourceOverride keeps source acquisition at an explicit I/O boundary.

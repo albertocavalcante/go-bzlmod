@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/albertocavalcante/go-bzlmod-ast/buildutil"
 	"github.com/albertocavalcante/go-bzlmod-ast/third_party/buildtools/build"
@@ -34,6 +35,8 @@ const (
 	directiveInclude               = "include"
 	literalTrue                    = "True"
 	literalFalse                   = "False"
+	attributeName                  = "name"
+	attributeBazelCompatibility    = "bazel_compatibility"
 	attributeVersion               = "version"
 	attributeModuleName            = "module_name"
 	attributeCompatibilityLevel    = "compatibility_level"
@@ -89,7 +92,9 @@ func ParseRootModuleContent(content string) (*ModuleInfo, error) {
 // authoritative: module()'s own version, which may be computed, is not read.
 // Like the resolver, it ignores include() in such a module, where Bazel allows
 // none, and a comprehension that declares only dev dependencies and overrides,
-// which Bazel ignores in such a module. The version must not be empty; use
+// which Bazel ignores in such a module. Forwarded metadata from inactive git
+// and archive overrides is extracted when literal and inspectable. The version
+// must not be empty; use
 // ParseModuleContent when the coordinate is not known.
 func ParseRegistryModuleContent(content, version string) (*ModuleInfo, error) {
 	if version == "" {
@@ -174,25 +179,46 @@ func parseModuleWithRegistryVersion(filename string, content []byte, registryVer
 	return parseModuleContent(filename, content, true, registryVersion)
 }
 
+// Source override fields forwarded to repository rules are only consumed in
+// the root. Bazel 6.6 and 7.x also accepted scalar archive URLs; Bazel 8.0
+// onward forwards the sequence attribute to http_archive.
+type sourceOverridePolicy uint8
+
+const (
+	sourceOverrideActive sourceOverridePolicy = iota
+	sourceOverrideInactive
+	sourceOverrideLegacyURLs
+)
+
+func sourceOverridesForRole(inactive bool, bazelVersion string) sourceOverridePolicy {
+	if inactive {
+		return sourceOverrideInactive
+	}
+	if major, _, hasMinor := strings.Cut(bazelVersion, "."); hasMinor && (major == "6" || major == "7") {
+		return sourceOverrideLegacyURLs
+	}
+	return sourceOverrideActive
+}
+
 // parseModuleContent is the one parser behind the exported entry points.
 // requireModule is false only for a root module, which Bazel lets omit module().
 func parseModuleContent(filename string, content []byte, requireModule bool, registryVersion string) (*ModuleInfo, error) {
-	return parseModuleContentWithRegistryRole(filename, content, requireModule, registryVersion, false)
+	return parseModuleContentWithRegistryRole(filename, content, requireModule, registryVersion, false, sourceOverridesForRole(registryVersion != "", ""))
 }
 
-func parseModuleContentWithRegistryRole(filename string, content []byte, requireModule bool, registryVersion string, registryRoot bool) (*ModuleInfo, error) {
+func parseModuleContentWithRegistryRole(filename string, content []byte, requireModule bool, registryVersion string, preserveIgnoredComprehensions bool, sourceOverrides sourceOverridePolicy) (*ModuleInfo, error) {
 	f, err := parseStaticSyntax(filename, content)
 	if err != nil {
 		return nil, err
 	}
 	if registryVersion != "" {
-		if f, err = registryTreeWithRole(f, registryRoot); err != nil {
+		if f, err = registryTreeWithRole(f, preserveIgnoredComprehensions); err != nil {
 			return nil, err
 		}
 	} else if unsupported := resolveTopLevelConstants(f); unsupported != nil {
 		return nil, unsupported
 	}
-	info, err := extractModuleInfo(f, registryVersion, requireModule, nil)
+	info, err := extractModuleInfo(f, registryVersion, requireModule, sourceOverrides, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -210,8 +236,8 @@ func parseModuleContentWithRegistryRole(filename string, content []byte, require
 //
 // origins names the included file each statement of f came from; a statement
 // of the parsed file itself is not in it.
-func extractModuleInfo(f *build.File, registryVersion string, requireModule bool, origins map[build.Expr]string) (*ModuleInfo, error) {
-	info, err := extractModuleInfoFrom(f, registryVersion, requireModule)
+func extractModuleInfo(f *build.File, registryVersion string, requireModule bool, sourceOverrides sourceOverridePolicy, origins map[build.Expr]string) (*ModuleInfo, error) {
+	info, err := extractModuleInfoFrom(f, registryVersion, requireModule, sourceOverrides)
 	var u *UnsupportedInputError
 	if errors.As(err, &u) && u.at != nil && len(origins) > 0 {
 		for _, stmt := range f.Stmt {
@@ -235,7 +261,7 @@ func holds(root, target build.Expr) bool {
 	return found
 }
 
-func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule bool) (*ModuleInfo, error) {
+func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule bool, sourceOverrides sourceOverridePolicy) (*ModuleInfo, error) {
 	if err := validateDirectivePlacement(f); err != nil {
 		return nil, err
 	}
@@ -260,7 +286,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 		if funcName == directiveInclude {
 			return nil, unsupportedAt(call, UnsupportedInputError{Directive: funcName})
 		}
-		if err := validateLiteralArguments(call, funcName, registryVersion != ""); err != nil {
+		if err := validateLiteralArguments(call, funcName, registryVersion != "", sourceOverrides); err != nil {
 			return nil, err
 		}
 
@@ -281,7 +307,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 			}
 
 			foundModule = true
-			info.Name = buildutil.String(call, "name")
+			info.Name = buildutil.String(call, attributeName)
 			info.RepoName = buildutil.String(call, attributeRepoName)
 			if err := validateUserRepoName(info.RepoName); err != nil {
 				return nil, err
@@ -299,7 +325,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 
 			// Parse bazel_compatibility list
 			// Reference: ModuleFileGlobals.java lines 65-66, 180-182
-			bazelCompat := stringSequenceAttribute(call, "bazel_compatibility")
+			bazelCompat := stringSequenceAttribute(call, attributeBazelCompatibility)
 			if len(bazelCompat) > 0 {
 				// Validate each bazel_compatibility entry
 				for _, entry := range bazelCompat {
@@ -319,7 +345,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 				return nil, unsupportedAt(at, UnsupportedInputError{Directive: funcName, Attribute: attributeMaxCompatibilityLevel})
 			}
 			dep := Dependency{
-				Name:                     buildutil.String(call, "name"),
+				Name:                     buildutil.String(call, attributeName),
 				Version:                  buildutil.String(call, attributeVersion),
 				MaxCompatibilityLevel:    maximum,
 				MaxCompatibilityLevelSet: maximumSet,
@@ -411,6 +437,11 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 			if url := buildutil.String(call, "url"); url != "" {
 				override.URLs = append(override.URLs, url)
 			}
+			if sourceOverrides == sourceOverrideLegacyURLs {
+				if url := buildutil.String(call, "urls"); url != "" {
+					override.URLs = append(override.URLs, url)
+				}
+			}
 			override.URLs = append(override.URLs, stringSequenceAttribute(call, "urls")...)
 			if override.ModuleName != "" {
 				info.Overrides = append(info.Overrides, override)
@@ -458,16 +489,40 @@ func integerAttribute(call *build.CallExpr, name string) (value int, present boo
 	return 0, false, nil, nil
 }
 
+// ModuleFileGlobals has the same explicit module() parameter set in Bazel
+// 6.6.0, 7.0.0, 7.6.0, 8.0.0, 8.6.0, 9.0.0 and 9.4.0.
+func validateModuleCallKeywords(call *build.CallExpr) error {
+	for _, arg := range call.List {
+		assign, ok := arg.(*build.AssignExpr)
+		if !ok || assign.Op != "=" {
+			continue
+		}
+		name, ok := assign.LHS.(*build.Ident)
+		if !ok {
+			continue
+		}
+		switch name.Name {
+		case attributeName, attributeVersion, attributeCompatibilityLevel, attributeRepoName, attributeBazelCompatibility:
+		default:
+			return &BadModuleError{Message: fmt.Sprintf("module() got unexpected keyword argument %q", name.Name)}
+		}
+	}
+	return nil
+}
+
 // validateLiteralArguments rejects computed coordinates instead of turning
 // them into empty strings and silently changing the dependency graph.
-func validateLiteralArguments(call *build.CallExpr, directive string, registryVersionKnown bool) error {
+func validateLiteralArguments(call *build.CallExpr, directive string, registryVersionKnown bool, sourceOverrides sourceOverridePolicy) error {
 	var stringsOnly, listsOnly []string
 	switch directive {
 	case directiveModule:
-		stringsOnly = []string{"name", attributeVersion, attributeRepoName}
-		listsOnly = []string{"bazel_compatibility"}
+		if err := validateModuleCallKeywords(call); err != nil {
+			return err
+		}
+		stringsOnly = []string{attributeName, attributeVersion, attributeRepoName}
+		listsOnly = []string{attributeBazelCompatibility}
 	case directiveBazelDep:
-		stringsOnly = []string{"name", attributeVersion, attributeRepoName}
+		stringsOnly = []string{attributeName, attributeVersion, attributeRepoName}
 	case directiveSingleVersion:
 		stringsOnly = []string{attributeModuleName, attributeVersion, "registry"}
 	case directiveMultipleVersion:
@@ -476,10 +531,16 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 	case directiveLocalPath:
 		stringsOnly = []string{attributeModuleName, "path"}
 	case directiveGit:
-		stringsOnly = []string{attributeModuleName, "remote", "commit", "tag", "branch", "strip_prefix"}
+		stringsOnly = []string{attributeModuleName}
+		if sourceOverrides != sourceOverrideInactive {
+			stringsOnly = append(stringsOnly, "remote", "commit", "tag", "branch", "strip_prefix")
+		}
 	case directiveArchive:
-		stringsOnly = []string{attributeModuleName, "url", "integrity", "sha256", "strip_prefix"}
-		listsOnly = []string{"urls"}
+		stringsOnly = []string{attributeModuleName}
+		if sourceOverrides != sourceOverrideInactive {
+			stringsOnly = append(stringsOnly, "url", "integrity", "sha256", "strip_prefix")
+			listsOnly = []string{"urls"}
+		}
 	default:
 		return nil
 	}
@@ -514,6 +575,16 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 		if slices.Contains(listsOnly, name.Name) {
 			values, ok := stringSequenceElements(assign.RHS)
 			if !ok {
+				// A scalar string is a definite type error for an active
+				// archive override. A computed sequence may require evaluation.
+				if directive == directiveArchive {
+					if _, scalar := assign.RHS.(*build.StringExpr); scalar {
+						if sourceOverrides == sourceOverrideLegacyURLs {
+							continue
+						}
+						return &BadModuleError{Message: "archive_override() urls must be a sequence of strings"}
+					}
+				}
 				return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 			}
 			for _, value := range values {
@@ -549,11 +620,17 @@ func stringSequenceAttribute(call *build.CallExpr, name string) []string {
 		if !ok || key.Name != name {
 			continue
 		}
-		// validateLiteralArguments has already verified every element.
-		values, _ := stringSequenceElements(assign.RHS)
+		// Inactive archive overrides can contain arbitrary forwarded
+		// repository-rule attributes. Preserve only inspectable string values.
+		values, ok := stringSequenceElements(assign.RHS)
+		if !ok {
+			return nil
+		}
 		result := make([]string, 0, len(values))
 		for _, value := range values {
-			result = append(result, value.(*build.StringExpr).Value)
+			if literal, ok := value.(*build.StringExpr); ok {
+				result = append(result, literal.Value)
+			}
 		}
 		return result
 	}

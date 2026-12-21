@@ -131,7 +131,11 @@ literals and tuple sequences in calls are supported. Mutable list bindings and u
 such as loops that declare dependencies, produce `UnsupportedInputError` with source positions and
 included-file context when applicable. Registry parsing skips comprehensions that declare only dev
 dependencies and overrides. During discovery, transitive dev dependencies and overrides do not
-participate in selection.
+participate in selection. Forwarded git and archive metadata in inactive overrides is extracted
+when it has a supported literal shape. Root overrides validate the metadata they consume, and
+explicit Bazel 6.6 or 7.x emulation accepts the historical literal scalar `archive_override(urls=...)`
+form. The opt-in evaluator also supports computed scalar URLs under Bazel 7.x emulation.
+Explicit unknown `module()` keywords are rejected as invalid.
 
 The static parser limits each module file to 4 MiB, delimiter nesting to 16,384 levels and
 operators per expression to 32,768. A file can contain up to 100,000 logical statement or

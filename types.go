@@ -142,14 +142,16 @@ type Override struct {
 	Path string `json:"path,omitempty"`
 
 	// Remote, Commit, Tag and Branch locate a git override (git_repository
-	// attributes). Empty when absent.
+	// attributes). Empty when absent or when an inactive override's value is
+	// not inspectable as a literal string.
 	Remote string `json:"remote,omitempty"`
 	Commit string `json:"commit,omitempty"`
 	Tag    string `json:"tag,omitempty"`
 	Branch string `json:"branch,omitempty"`
 
 	// URLs and Integrity locate an archive override (http_archive url and
-	// urls attributes, url first). Integrity
+	// urls attributes, url first). Inactive source overrides retain inspectable
+	// literal metadata and skip values of other shapes. Integrity
 	// is the integrity attribute, or sha256 converted to SRI form.
 	// StripPrefix applies to git and archive overrides. Neither kind keeps
 	// patches, patch_cmds or patch_strip, nor git's init_submodules, so these
