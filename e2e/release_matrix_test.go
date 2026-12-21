@@ -159,6 +159,9 @@ func createVersionedWorkspace(t *testing.T, moduleContent, bazelVersion string) 
 func bazelBinaryPath(t *testing.T) string {
 	t.Helper()
 
+	if configured := os.Getenv("GO_BZLMOD_E2E_BAZEL"); configured != "" {
+		return configured
+	}
 	if bazeliskBin, err := exec.LookPath("bazelisk"); err == nil {
 		return bazeliskBin
 	}
@@ -183,9 +186,18 @@ func runBazelModGraphJSON(t *testing.T, workspaceDir, bazelVersion, registryURL 
 		"--output_user_root=" + t.TempDir(),
 		"mod", "graph", "--output=json", "--cycles", "--registry=" + registryURL,
 	}, args...)
-	cmd := exec.CommandContext(ctx, bazelBinaryPath(t), cmdArgs...)
+	binary := bazelBinaryPath(t)
+	env := append(os.Environ(), "USE_BAZEL_VERSION="+bazelVersion)
+	versionCmd := exec.CommandContext(ctx, binary, "--version")
+	versionCmd.Dir = workspaceDir
+	versionCmd.Env = env
+	actualVersion, err := versionCmd.Output()
+	if err != nil || strings.TrimSpace(string(actualVersion)) != "bazel "+bazelVersion {
+		t.Fatalf("requested Bazel %s, got %q (%v)", bazelVersion, actualVersion, err)
+	}
+	cmd := exec.CommandContext(ctx, binary, cmdArgs...)
 	cmd.Dir = workspaceDir
-	cmd.Env = append(os.Environ(), "USE_BAZEL_VERSION="+bazelVersion)
+	cmd.Env = env
 
 	output, err := cmd.Output()
 	if err != nil {

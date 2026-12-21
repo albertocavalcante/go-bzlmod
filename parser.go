@@ -112,11 +112,13 @@ func ParseRegistryModuleContent(content, version string) (*ModuleInfo, error) {
 // does. Nothing is evaluated: what is still computed after resolution is still
 // computed, and it is the caller's to report. include() is not followed.
 func ResolvedSyntax(filename string, content []byte) (*build.File, error) {
-	f, err := build.ParseModule(filename, content)
+	f, err := parseStaticSyntax(filename, content)
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", filename, err)
+		return nil, err
 	}
-	resolveTopLevelConstants(f)
+	if unsupported := resolveTopLevelConstants(f); unsupported != nil {
+		return nil, unsupported
+	}
 	return f, nil
 }
 
@@ -130,9 +132,9 @@ func ResolvedRegistrySyntax(filename string, content []byte, version string) (*b
 	if version == "" {
 		return nil, errors.New("parse registry module: the version is required")
 	}
-	f, err := build.ParseModule(filename, content)
+	f, err := parseStaticSyntax(filename, content)
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", filename, err)
+		return nil, err
 	}
 	return registryTree(f)
 }
@@ -141,12 +143,23 @@ func ResolvedRegistrySyntax(filename string, content []byte, version string) (*b
 // with such a module. Names are resolved first, so a dev_dependency given as a
 // constant is seen as the literal it is when deciding what Bazel ignores.
 func registryTree(f *build.File) (*build.File, error) {
-	resolveTopLevelConstants(f)
+	return registryTreeWithRole(f, false)
+}
+
+func registryTreeWithRole(f *build.File, registryRoot bool) (*build.File, error) {
+	if unsupported := resolveTopLevelConstants(f); unsupported != nil {
+		return nil, unsupported
+	}
 	if hasInclude(f) {
 		var err error
 		if f, err = dropRegistryModuleIncludes(f); err != nil {
 			return nil, err
 		}
+	}
+	// A registry query uses its target as a pseudo-root. With an evaluator,
+	// preserve computed overrides and dev declarations for role-aware discovery.
+	if registryRoot {
+		return f, nil
 	}
 	return dropIgnoredComprehensions(f), nil
 }
@@ -164,16 +177,20 @@ func parseModuleWithRegistryVersion(filename string, content []byte, registryVer
 // parseModuleContent is the one parser behind the exported entry points.
 // requireModule is false only for a root module, which Bazel lets omit module().
 func parseModuleContent(filename string, content []byte, requireModule bool, registryVersion string) (*ModuleInfo, error) {
-	f, err := build.ParseModule(filename, content)
+	return parseModuleContentWithRegistryRole(filename, content, requireModule, registryVersion, false)
+}
+
+func parseModuleContentWithRegistryRole(filename string, content []byte, requireModule bool, registryVersion string, registryRoot bool) (*ModuleInfo, error) {
+	f, err := parseStaticSyntax(filename, content)
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", filename, err)
+		return nil, err
 	}
 	if registryVersion != "" {
-		if f, err = registryTree(f); err != nil {
+		if f, err = registryTreeWithRole(f, registryRoot); err != nil {
 			return nil, err
 		}
-	} else {
-		resolveTopLevelConstants(f)
+	} else if unsupported := resolveTopLevelConstants(f); unsupported != nil {
+		return nil, unsupported
 	}
 	info, err := extractModuleInfo(f, registryVersion, requireModule, nil)
 	if err != nil {
@@ -282,7 +299,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 
 			// Parse bazel_compatibility list
 			// Reference: ModuleFileGlobals.java lines 65-66, 180-182
-			bazelCompat := buildutil.StringList(call, "bazel_compatibility")
+			bazelCompat := stringSequenceAttribute(call, "bazel_compatibility")
 			if len(bazelCompat) > 0 {
 				// Validate each bazel_compatibility entry
 				for _, entry := range bazelCompat {
@@ -342,7 +359,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 			override := Override{
 				Type:       "multiple_version",
 				ModuleName: buildutil.String(call, attributeModuleName),
-				Versions:   buildutil.StringList(call, "versions"),
+				Versions:   stringSequenceAttribute(call, "versions"),
 				Registry:   buildutil.String(call, "registry"),
 			}
 			if override.ModuleName != "" {
@@ -394,7 +411,7 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 			if url := buildutil.String(call, "url"); url != "" {
 				override.URLs = append(override.URLs, url)
 			}
-			override.URLs = append(override.URLs, buildutil.StringList(call, "urls")...)
+			override.URLs = append(override.URLs, stringSequenceAttribute(call, "urls")...)
 			if override.ModuleName != "" {
 				info.Overrides = append(info.Overrides, override)
 			}
@@ -458,8 +475,11 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 		listsOnly = []string{"versions"}
 	case directiveLocalPath:
 		stringsOnly = []string{attributeModuleName, "path"}
-	case directiveGit, directiveArchive:
-		stringsOnly = []string{attributeModuleName}
+	case directiveGit:
+		stringsOnly = []string{attributeModuleName, "remote", "commit", "tag", "branch", "strip_prefix"}
+	case directiveArchive:
+		stringsOnly = []string{attributeModuleName, "url", "integrity", "sha256", "strip_prefix"}
+		listsOnly = []string{"urls"}
 	default:
 		return nil
 	}
@@ -492,16 +512,50 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 			}
 		}
 		if slices.Contains(listsOnly, name.Name) {
-			list, ok := assign.RHS.(*build.ListExpr)
+			values, ok := stringSequenceElements(assign.RHS)
 			if !ok {
 				return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 			}
-			for _, value := range list.List {
+			for _, value := range values {
 				if _, ok := value.(*build.StringExpr); !ok {
 					return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// Bazel sequence arguments accept list and tuple literals. The same shape
+// check serves extraction and validation, including normalized evaluator output.
+func stringSequenceElements(expr build.Expr) ([]build.Expr, bool) {
+	switch seq := expr.(type) {
+	case *build.ListExpr:
+		return seq.List, true
+	case *build.TupleExpr:
+		return seq.List, true
+	default:
+		return nil, false
+	}
+}
+
+func stringSequenceAttribute(call *build.CallExpr, name string) []string {
+	for _, arg := range call.List {
+		assign, ok := arg.(*build.AssignExpr)
+		if !ok {
+			continue
+		}
+		key, ok := assign.LHS.(*build.Ident)
+		if !ok || key.Name != name {
+			continue
+		}
+		// validateLiteralArguments has already verified every element.
+		values, _ := stringSequenceElements(assign.RHS)
+		result := make([]string, 0, len(values))
+		for _, value := range values {
+			result = append(result, value.(*build.StringExpr).Value)
+		}
+		return result
 	}
 	return nil
 }

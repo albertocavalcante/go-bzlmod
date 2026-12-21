@@ -90,6 +90,30 @@ This is the recommended mode for metadata-only mirroring and lockfile generation
 
 ## Dependency Options
 
+### WithModuleEvaluator
+
+```go
+gobzlmod.WithModuleEvaluator(modulefile.EvaluateModule)
+```
+
+Enables a caller-supplied `ModuleEvaluator` to handle computed declarations after the static
+parser reports `UnsupportedInputError`. The bounded implementation in
+[starlark-go-bazel/modulefile](https://github.com/albertocavalcante/starlark-go-bazel/tree/main/modulefile)
+can be imported separately in the consuming application.
+
+The hook is used consistently for root modules, registry targets, transitive registry modules,
+registry overrides and local path overrides. Each call receives the requested Bazel version and
+module role, plus an optional filesystem include reader confined to the module directory. Content
+and registry sources have no include reader. The static parser continues to handle supported
+literal inputs. Syntax errors and ordinary validation errors propagate directly.
+
+The callback must validate the entire module, enforce its own evaluation budgets, respect context
+cancellation and support concurrent invocations. It emits literal selecting calls with original
+file, line and column positions for existing resolver validation. `RootEvaluated` and the selected
+modules' `Evaluated` fields identify computed fallback use.
+
+Disabled by default.
+
 ### WithDevDeps
 
 ```go

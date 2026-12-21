@@ -3,7 +3,6 @@ package gobzlmod
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,15 +19,21 @@ import (
 // always does (Bazel 8.5+ lets such modules include files). requireModule is
 // false only for a root module, which Bazel lets omit module().
 func parseModuleFile(filename string, ignoreDev, requireModule bool) (*ModuleInfo, error) {
-	data, err := os.ReadFile(filename) // #nosec G304 -- intentional file read by caller-provided path
+	data, err := readModuleFile(filename)
 	if err != nil {
-		return nil, fmt.Errorf("read module file: %w", err)
+		return nil, err
 	}
-	f, err := build.ParseModule(filename, data)
+	return parseModuleFileContent(filename, data, ignoreDev, requireModule)
+}
+
+func parseModuleFileContent(filename string, data []byte, ignoreDev, requireModule bool) (*ModuleInfo, error) {
+	f, err := parseStaticSyntax(filename, data)
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", filename, err)
+		return nil, err
 	}
-	resolveTopLevelConstants(f)
+	if unsupported := resolveTopLevelConstants(f); unsupported != nil {
+		return nil, unsupported
+	}
 	var origins map[build.Expr]string
 	if hasInclude(f) {
 		f, origins, err = spliceIncludes(filename, f, ignoreDev)
@@ -176,38 +181,20 @@ func (x *includeExpander) expand(site ast.IncludeSite, chain []ast.IncludeSite) 
 }
 
 func (x *includeExpander) read(path string) (*build.File, error) {
-	// A stat through os.Root protects against opening a FIFO or traversing
-	// symlinks outside the module root. A bounded read protects against files
-	// that grow after stat, even when the reported size is small.
-	stat, err := fs.Stat(x.fsys, path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, &ast.IncludeError{Kind: ast.ErrIncludeNotFound, Err: err}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !stat.Mode().IsRegular() {
-		return nil, &ast.IncludeError{Kind: ast.ErrIncludeUnreadable, Detail: "not a regular file"}
-	}
-	f, err := x.fsys.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
 	limit := min(int64(ast.DefaultIncludeFileBytes), int64(ast.DefaultIncludeTotalBytes)-x.includedBytes)
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	data, err := readBoundedModuleFile(x.fsys, path, limit)
 	if err != nil {
 		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, &ast.IncludeError{Kind: ast.ErrIncludeLimit, Detail: "included file or total byte limit exceeded"}
 	}
 	x.includedBytes += int64(len(data))
-	raw, err := build.ParseModule(path, data)
+	raw, err := parseStaticSyntax(path, data)
 	if err != nil {
 		return nil, err
 	}
-	resolveTopLevelConstants(raw)
+	if unsupported := resolveTopLevelConstants(raw); unsupported != nil {
+		unsupported.File = path
+		return nil, unsupported
+	}
 	return raw, nil
 }
 

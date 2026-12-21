@@ -31,6 +31,44 @@ archive_override(module_name = "delta", urls = ["https://example.com/delta.zip"]
 	}
 }
 
+func TestComputedSourceOverrideFieldsAreUnsupported(t *testing.T) {
+	for directive, fields := range map[string][]string{
+		"git_override":     {"remote", "commit", "tag", "branch", "strip_prefix"},
+		"archive_override": {"url", "urls", "integrity", "sha256", "strip_prefix"},
+	} {
+		for _, field := range fields {
+			t.Run(directive+"/"+field, func(t *testing.T) {
+				content := fmt.Sprintf("%s(module_name=\"alpha\", %s=compute())", directive, field)
+				_, err := ParseRootModuleContent(content)
+				var unsupported *UnsupportedInputError
+				if !errors.As(err, &unsupported) || unsupported.Directive != directive || unsupported.Attribute != field {
+					t.Fatalf("%s: got %v, want unsupported %s.%s", content, err, directive, field)
+				}
+			})
+		}
+	}
+	_, err := ParseRootModuleContent(`archive_override(module_name="alpha", urls=["literal", compute()])`)
+	var unsupported *UnsupportedInputError
+	if !errors.As(err, &unsupported) || unsupported.Attribute != "urls" {
+		t.Fatalf("partially computed URL sequence was silently accepted: %v", err)
+	}
+}
+
+func TestLiteralTupleSequenceArguments(t *testing.T) {
+	info, err := ParseRootModuleContent(`module(name="root", bazel_compatibility=(">=8.0.0",))
+multiple_version_override(module_name="alpha", versions=("1.0", "2.0"))
+archive_override(module_name="beta", urls=("https://example.com/beta.tar.gz",))
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(info.BazelCompatibility, []string{">=8.0.0"}) ||
+		!reflect.DeepEqual(info.Overrides[0].Versions, []string{"1.0", "2.0"}) ||
+		!reflect.DeepEqual(info.Overrides[1].URLs, []string{"https://example.com/beta.tar.gz"}) {
+		t.Fatalf("unexpected literal sequence values %+v", info)
+	}
+}
+
 func unfetchedWarning(name, kind string) string {
 	return name + ": " + kind + "_override source was not fetched; its dependencies are unknown, " +
 		"so other modules may be listed at lower versions than Bazel selects"

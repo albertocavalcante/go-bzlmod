@@ -20,6 +20,10 @@ import (
 // during the dependency resolution phase before final selection.
 // See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/InterimModule.java
 type ModuleInfo struct {
+	// Evaluated reports that an opt-in evaluator produced this module's
+	// declarations after static parsing returned an unsupported input.
+	Evaluated bool `json:"evaluated,omitempty"`
+
 	// Name is the module name as declared in module(name = "...").
 	Name string `json:"name"`
 
@@ -68,6 +72,11 @@ type ModuleInfo struct {
 // MaxCompatibilityLevel corresponds to DepSpec.maxCompatibilityLevel(), which
 // constrains the maximum compatibility level allowed for the resolved version.
 type Dependency struct {
+	// Computed conservatively marks declarations emitted by the evaluator.
+	// An edit tool must not rewrite a computed dependency's version.
+	Computed bool            `json:"computed,omitempty"`
+	Position *SourcePosition `json:"position,omitempty"`
+
 	// Name is the module name being depended upon.
 	Name string `json:"name"`
 
@@ -133,14 +142,14 @@ type Override struct {
 	Path string `json:"path,omitempty"`
 
 	// Remote, Commit, Tag and Branch locate a git override (git_repository
-	// attributes). Empty when absent or not a string literal.
+	// attributes). Empty when absent.
 	Remote string `json:"remote,omitempty"`
 	Commit string `json:"commit,omitempty"`
 	Tag    string `json:"tag,omitempty"`
 	Branch string `json:"branch,omitempty"`
 
 	// URLs and Integrity locate an archive override (http_archive url and
-	// urls attributes, url first; non-literal entries are skipped). Integrity
+	// urls attributes, url first). Integrity
 	// is the integrity attribute, or sha256 converted to SRI form.
 	// StripPrefix applies to git and archive overrides. Neither kind keeps
 	// patches, patch_cmds or patch_strip, nor git's init_submodules, so these
@@ -156,6 +165,9 @@ type Override struct {
 // which holds the outcome of the module version selection algorithm.
 // See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/Selection.java
 type ResolutionList struct {
+	// RootEvaluated reports that the root module required an opt-in evaluator.
+	RootEvaluated bool `json:"root_evaluated,omitempty"`
+
 	// Modules is the list of all resolved modules, sorted by name.
 	Modules []ModuleToResolve `json:"modules"`
 
@@ -196,6 +208,9 @@ type ResolutionList struct {
 // ModuleToResolve represents a module selected by dependency resolution.
 // It includes the selected version and metadata about why it was included.
 type ModuleToResolve struct {
+	// Evaluated reports that this module's own file required an opt-in evaluator.
+	Evaluated bool `json:"evaluated,omitempty"`
+
 	// Name is the module name.
 	Name string `json:"name"`
 
@@ -510,6 +525,9 @@ type ProgressEvent struct {
 
 // ResolutionOptions configures the dependency resolution behavior.
 type ResolutionOptions struct {
+	// ModuleEvaluator is an optional fallback for unsupported static inputs.
+	ModuleEvaluator ModuleEvaluator
+
 	// IncludeDevDeps includes dev_dependency=True modules in resolution.
 	IncludeDevDeps bool
 

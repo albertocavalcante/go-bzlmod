@@ -15,9 +15,9 @@ without starting Bazel.
 | Compare two resolutions                                | `DiffResolutions`                                 |
 | Capture accessed registry files in a lockfile snapshot | `WithRegistryTrace`, `result.ToLockfile`          |
 
-This is a **static resolver**, with a defined subset of Bazel behavior. It does not evaluate
-Starlark or module extensions, fetch source archives, or perform a Bazel build. Full Bazel parity
-is still work in progress; see [validation and known gaps](docs/BAZEL_PARITY_STATUS.md).
+The resolver uses static parsing by default and supports an opt-in evaluation hook for computed
+module declarations. Module extensions, source archive fetching and Bazel builds remain outside
+its scope. See [validation and known gaps](docs/BAZEL_PARITY_STATUS.md) for the current parity status.
 
 ## Install
 
@@ -127,15 +127,56 @@ A `local_path_override` target requires `module()`.
 The parser extracts declarations and resolves earlier, single top-level bindings to literal values
 such as strings, integers, `True`, `False` and `None`. It also supports string concatenation and
 limited literal `.format(...)` and `%` expressions, with strings capped at 4 KiB. Explicit list
-literals in calls are supported. Mutable list bindings and unsupported computed selecting inputs,
+literals and tuple sequences in calls are supported. Mutable list bindings and unsupported computed selecting inputs,
 such as loops that declare dependencies, produce `UnsupportedInputError` with source positions and
 included-file context when applicable. Registry parsing skips comprehensions that declare only dev
 dependencies and overrides. During discovery, transitive dev dependencies and overrides do not
 participate in selection.
 
+The static parser limits each module file to 4 MiB, delimiter nesting to 16,384 levels and
+operators per expression to 32,768. A file can contain up to 100,000 logical statement or
+standalone comment lines and 500,000 lexical tokens. These conservative bounds protect the static parser before processing
+untrusted inputs. Included files have their own smaller byte and expansion limits.
+
 The syntax APIs expose resolved arguments of top-level statements (including extension and toolchain
 declarations) to downstream syntax readers. Remaining computed expressions are left in the tree.
 Low-level AST and label packages live in [go-bzlmod-ast](https://github.com/albertocavalcante/go-bzlmod-ast).
+
+#### Opt-in computed declarations
+
+Supply a `ModuleEvaluator` implementation with `WithModuleEvaluator` to resolve inputs the static
+parser reports as `UnsupportedInputError`. The same hook is used for roots, registry modules,
+registry overrides and local path overrides. Static parsing succeeds without invoking the hook for
+literal files, and ordinary syntax and validation errors still propagate directly.
+
+The optional [`starlark-go-bazel/modulefile`](https://github.com/albertocavalcante/starlark-go-bazel/tree/main/modulefile)
+package provides a bounded implementation. Add that package to your application's own Go module:
+
+```sh
+go get github.com/albertocavalcante/starlark-go-bazel@v0.1.1-0.20261221224733-c897fca6df49
+```
+
+```go
+import "github.com/albertocavalcante/starlark-go-bazel/modulefile"
+
+// Pass modulefile.EvaluateModule directly as the hook.
+result, err := gobzlmod.Resolve(ctx, gobzlmod.FileSource("MODULE.bazel"),
+    gobzlmod.WithModuleEvaluator(modulefile.EvaluateModule),
+)
+```
+
+An evaluator receives the source, Bazel version and module role. It reports literal selecting
+calls with their original source positions. A filesystem include reader, when available, is confined
+to the module directory. The implementation is responsible for executing and validating Starlark,
+including non-selecting calls, respecting cancellation, enforcing execution limits and handling
+concurrent requests. The resolver validates emitted declarations before selection. External registry
+caches retain the original module bytes, so subsequent resolutions apply their own evaluator options.
+
+`ParseRootModuleContentWithEvaluator` and `ParseModuleFileWithEvaluator` expose the evaluated
+module directly. `ModuleInfo.Evaluated`, `ResolutionList.RootEvaluated` and
+`ModuleToResolve.Evaluated` identify fallback use. Each emitted dependency is conservatively marked
+`Computed` with its call-site `Position`. A dependency editor can use this provenance to avoid rewriting
+a computed version.
 
 ## Resolution behavior
 
@@ -160,7 +201,7 @@ ambiguous compatibility choices lazily in deterministic order, honoring context 
 | Used `git_override` / `archive_override`                            | `errors.ErrUnsupported`; `WithUnfetchedSourceOverrides` keeps them with unknown deps                      |
 | `include` in FileSource and `local_path_override` targets           | Followed as Bazel does: main-repository labels, no cycles, no `module()` in an included file              |
 | `include` in a registry module                                      | `dev_dependency` includes ignored, as in Bazel; any other include is a `BadModuleError`                   |
-| `include` in `ContentSource`, computed selecting arguments, aliases | `errors.ErrUnsupported` with line and column; names bound once to a literal are resolved, never guessed   |
+| `include` in `ContentSource`, computed selecting arguments, aliases | Static `errors.ErrUnsupported` with line and column; optional `WithModuleEvaluator` for computed declarations |
 | Module extension and toolchain declarations                         | Not evaluated; their generated repositories are outside the resolved graph                                |
 | Bazel version emulation                                             | Optional `WithBazelVersion`; uses the checked-in `MODULE.tools` table, with custom lookup/transform hooks |
 | Compatibility levels                                                | Legacy behavior without a Bazel version; ignored for the 8.6 branch and 9.1+, retained in the 9.0 branch  |
@@ -251,6 +292,9 @@ GO_BZLMOD_E2E_BAZEL=/tmp/go-bzlmod-bazel/bazel bash scripts/check.sh e2e-live
 # Saved Bazel release matrix against the checked-in, hash-verified registry fixture:
 (cd e2e && GO_BZLMOD_E2E_RELEASE_MATRIX=1 go test -race -count=1 -timeout=10m -run '^TestE2E_BazelReleaseMatrix_VisibleGraphParity$' ./...)
 
+# Computed-declaration native parity (Bazel 7.0.0, 8.6.0 and 9.4.0):
+(cd e2e && GO_BZLMOD_E2E_EVALUATOR_LIVE=1 go test -count=1 -timeout=12m -run '^TestE2E_ModuleEvaluatorNativeParity$' .)
+
 # Complete pinned local BCR corpus; see e2e/bcr_corpus_test.go for its revision:
 cd e2e
 GO_BZLMOD_E2E_BCR_CORPUS=1 \
@@ -277,6 +321,9 @@ Run the deterministic scaling benchmarks without live registry requests or Bazel
 GOMAXPROCS=4 go test -run '^$' \
   -bench 'Benchmark(ParseModuleScaling|ResolvedSyntaxNesting|ResolveSharedVersions|SelectionLayered|SelectionFirstSuccess|GraphBoundedPaths|LockfileRegistryHashes)$' \
   -benchmem -benchtime=200ms -count=5 ./...
+
+# Compare static parsing, opt-in overhead and bounded computed declarations:
+(cd e2e && GOMAXPROCS=4 go test -run '^$' -bench '^BenchmarkModuleEvaluatorParsing$' -benchmem -benchtime=200ms -count=5 .)
 ```
 
 | Workload                 | Scale                                                            | Measures                                                |

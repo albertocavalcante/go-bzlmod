@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -41,6 +42,7 @@ import (
 //	reg := newLocalRegistry("/path/to/registry")      // Unix
 //	reg := newLocalRegistry("C:\\path\\to\\registry") // Windows
 type localRegistry struct {
+	evaluation    registryEvaluation
 	rootPath      string
 	cache         sync.Map // map[string]*ModuleInfo keyed by "name@version"
 	metadataCache sync.Map // map[string]*registry.Metadata keyed by module name
@@ -131,7 +133,7 @@ func (r *localRegistry) GetModuleFile(ctx context.Context, moduleName, version s
 	traceURL := r.traceURL(moduleName, version, "MODULE.bazel")
 	data, err := readLocalRegistryFile(r.rootPath, modulePath) // #nosec G304 -- path is constructed from registry root, not user input
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			r.trace.recordMissing(traceURL)
 			return nil, &RegistryError{
 				StatusCode: 404,
@@ -143,7 +145,7 @@ func (r *localRegistry) GetModuleFile(ctx context.Context, moduleName, version s
 		return nil, fmt.Errorf("read local module file %s: %w", modulePath, err)
 	}
 
-	moduleInfo, err := parseRegistryModuleFile(moduleName, version, data)
+	moduleInfo, err := r.evaluation.parse(ctx, moduleName, version, data)
 	if err != nil {
 		return nil, fmt.Errorf("parse local module file %s: %w", modulePath, err)
 	}
@@ -321,5 +323,8 @@ func readLocalRegistryFile(rootPath, path string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
+	if filepath.Base(relative) == "MODULE.bazel" {
+		return readBoundedModuleFile(root.FS(), filepath.ToSlash(relative), maxStaticModuleBytes)
+	}
 	return root.ReadFile(relative)
 }

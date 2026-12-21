@@ -240,14 +240,7 @@ func enrichResolutionList(ctx context.Context, reg Registry, opts ResolutionOpti
 				continue
 			}
 			if override.Registry != "" {
-				overrideRegistry := registryWithAllOptionsAndTrace(
-					opts.HTTPClient,
-					opts.Cache,
-					opts.Timeout,
-					opts.Logger,
-					trace,
-					override.Registry,
-				)
+				overrideRegistry := resolutionRegistry(opts, trace, override.Registry)
 				source, err := overrideRegistry.GetModuleSource(ctx, module.Name, module.Version)
 				if err != nil {
 					return fmt.Errorf("fetch source for %s@%s: %w", module.Name, module.Version, err)
