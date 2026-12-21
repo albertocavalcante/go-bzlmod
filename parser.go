@@ -55,7 +55,7 @@ var bazelCompatibilityPattern = regexp.MustCompile(`^(>=|<=|>|<|-)(\d+\.){2}\d+$
 // For more advanced parsing with error diagnostics and position information,
 // use the ast package instead.
 func ParseModuleFile(filename string) (*ModuleInfo, error) {
-	return parseModuleFile(filename, false)
+	return parseModuleFile(filename, false, true)
 }
 
 // ParseModuleContent parses the content of a MODULE.bazel file.

@@ -14,8 +14,9 @@ import (
 // parseModuleFile reads a MODULE.bazel from disk and follows its include()
 // calls. ignoreDev skips dev_dependency includes, as the root module does
 // with --ignore_dev_dependency and as a module with a non-registry override
-// always does (Bazel 8.5+ lets such modules include files).
-func parseModuleFile(filename string, ignoreDev bool) (*ModuleInfo, error) {
+// always does (Bazel 8.5+ lets such modules include files). requireModule is
+// false only for a root module, which Bazel lets omit module().
+func parseModuleFile(filename string, ignoreDev, requireModule bool) (*ModuleInfo, error) {
 	data, err := os.ReadFile(filename) // #nosec G304 -- intentional file read by caller-provided path
 	if err != nil {
 		return nil, fmt.Errorf("read module file: %w", err)
@@ -30,7 +31,7 @@ func parseModuleFile(filename string, ignoreDev bool) (*ModuleInfo, error) {
 			return nil, err
 		}
 	}
-	return extractModuleInfo(f, "", true)
+	return extractModuleInfo(f, "", requireModule)
 }
 
 func hasInclude(f *build.File) bool {

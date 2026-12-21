@@ -159,7 +159,7 @@ func ResolveFile(ctx context.Context, moduleFilePath string, opts ResolutionOpti
 }
 
 func resolveFileRaw(ctx context.Context, moduleFilePath string, opts ResolutionOptions) (*ResolutionList, error) {
-	moduleInfo, err := parseModuleFile(moduleFilePath, !opts.IncludeDevDeps)
+	moduleInfo, err := parseModuleFile(moduleFilePath, !opts.IncludeDevDeps, false)
 	if err != nil {
 		return nil, fmt.Errorf("parse module file: %w", err)
 	}

@@ -260,3 +260,39 @@ func TestResolveContentRootWithoutModule(t *testing.T) {
 		t.Errorf("resolved %v; want alpha@1.0 among them", got)
 	}
 }
+
+func TestFileSourceRootWithoutModule(t *testing.T) {
+	t.Run("dependencies only", func(t *testing.T) {
+		dir := writeTree(t, map[string]string{"MODULE.bazel": discoveryDep("alpha", "1.0")})
+		list, err := resolveIncludeTree(t, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resolvedCoordinates(list); !slices.Contains(got, "alpha@1.0") {
+			t.Fatalf("resolved %v, want alpha@1.0 among them", got)
+		}
+	})
+	t.Run("with include", func(t *testing.T) {
+		dir := writeTree(t, map[string]string{
+			"MODULE.bazel":      `include("//:deps.MODULE.bazel")` + "\n",
+			"deps.MODULE.bazel": discoveryDep("alpha", "1.0"),
+		})
+		list, err := resolveIncludeTree(t, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resolvedCoordinates(list); !slices.Contains(got, "alpha@1.0") {
+			t.Fatalf("resolved %v, want alpha@1.0 among them", got)
+		}
+	})
+}
+
+func TestModuleFileWithoutModuleStillRequiredOutsideRoot(t *testing.T) {
+	dir := writeTree(t, map[string]string{"MODULE.bazel": discoveryDep("alpha", "1.0")})
+	if _, err := ParseModuleFile(filepath.Join(dir, "MODULE.bazel")); err == nil || !strings.Contains(err.Error(), "no module() declaration found") {
+		t.Errorf("ParseModuleFile error = %v; want missing module() error", err)
+	}
+	if _, err := parseLocalPathOverrideModule(dir); err == nil || !strings.Contains(err.Error(), "no module() declaration found") {
+		t.Errorf("parseLocalPathOverrideModule error = %v; want missing module() error", err)
+	}
+}

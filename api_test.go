@@ -1460,7 +1460,7 @@ func TestResolveFile_NonExistent(t *testing.T) {
 	}
 }
 
-// TestResolveFile_EmptyFile tests empty file
+// TestResolveFile_EmptyFile tests an empty file, an empty root module that Bazel accepts
 func TestResolveFile_EmptyFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	emptyFile := filepath.Join(tmpDir, "MODULE.bazel")
@@ -1470,10 +1470,12 @@ func TestResolveFile_EmptyFile(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	_, err := ResolveFile(ctx, emptyFile, ResolutionOptions{})
-
-	if err == nil {
-		t.Error("Expected error for empty file")
+	list, err := ResolveFile(ctx, emptyFile, ResolutionOptions{})
+	if err != nil {
+		t.Fatalf("ResolveFile(empty) error = %v", err)
+	}
+	if len(list.Modules) != 0 {
+		t.Errorf("Modules = %d; want 0", len(list.Modules))
 	}
 }
 
