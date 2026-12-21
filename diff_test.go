@@ -381,3 +381,19 @@ func TestDiffResolutionsMultipleVersions(t *testing.T) {
 		t.Fatalf("unexpected diff: %+v", diff)
 	}
 }
+
+func TestDiffResolutionsMixedInvalidVersionsAreOrderIndependent(t *testing.T) {
+	oldList := &ResolutionList{Modules: []ModuleToResolve{
+		{Name: "alpha", Version: "10"},
+		{Name: "alpha", Version: "1_"},
+		{Name: "alpha", Version: "2"},
+	}}
+	newList := &ResolutionList{Modules: []ModuleToResolve{
+		{Name: "alpha", Version: "2"},
+		{Name: "alpha", Version: "10"},
+		{Name: "alpha", Version: "1_"},
+	}}
+	if diff := DiffResolutions(oldList, newList); !diff.IsEmpty() {
+		t.Fatalf("identical coordinate sets differ: %+v", diff)
+	}
+}

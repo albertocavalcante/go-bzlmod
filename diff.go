@@ -105,7 +105,7 @@ func DiffResolutions(oldList, newList *ResolutionList) *ResolutionDiff {
 		paired := min(len(oldOnly), len(newOnly))
 		for i := range paired {
 			change := ModuleUpgrade{Name: name, OldVersion: oldOnly[i], NewVersion: newOnly[i]}
-			if version.Compare(change.NewVersion, change.OldVersion) > 0 {
+			if version.CompareForSort(change.NewVersion, change.OldVersion) > 0 {
 				diff.Upgraded = append(diff.Upgraded, change)
 			} else {
 				diff.Downgraded = append(diff.Downgraded, change)
@@ -146,13 +146,13 @@ func versionsByModule(list *ResolutionList) map[string][]string {
 	}
 	for name, versions := range modules {
 		slices.SortFunc(versions, func(a, b string) int {
-			if c := version.Compare(a, b); c != 0 {
+			if c := version.CompareForSort(a, b); c != 0 {
 				return c
 			}
 			return cmp.Compare(a, b)
 		})
 		modules[name] = slices.CompactFunc(versions, func(a, b string) bool {
-			return version.Compare(a, b) == 0
+			return version.CompareForSort(a, b) == 0
 		})
 	}
 	return modules
@@ -162,7 +162,7 @@ func versionsByModule(list *ResolutionList) map[string][]string {
 func unmatchedVersions(old, newVersions []string) (oldOnly, newOnly []string) {
 	i, j := 0, 0
 	for i < len(old) && j < len(newVersions) {
-		switch c := version.Compare(old[i], newVersions[j]); {
+		switch c := version.CompareForSort(old[i], newVersions[j]); {
 		case c < 0:
 			oldOnly = append(oldOnly, old[i])
 			i++
@@ -183,7 +183,7 @@ func sortModuleChanges(changes []ModuleChange) {
 		if c := cmp.Compare(a.Name, b.Name); c != 0 {
 			return c
 		}
-		return version.Compare(a.Version, b.Version)
+		return version.CompareForSort(a.Version, b.Version)
 	})
 }
 
@@ -193,6 +193,6 @@ func sortModuleUpgrades(upgrades []ModuleUpgrade) {
 		if c := cmp.Compare(a.Name, b.Name); c != 0 {
 			return c
 		}
-		return version.Compare(a.OldVersion, b.OldVersion)
+		return version.CompareForSort(a.OldVersion, b.OldVersion)
 	})
 }

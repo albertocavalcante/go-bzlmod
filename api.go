@@ -64,6 +64,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+
+	"github.com/albertocavalcante/go-bzlmod/selection"
 )
 
 // ModuleSource represents a source of MODULE.bazel content for resolution.
@@ -228,7 +230,7 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 	for _, m := range result.Modules {
 		if m.Depth == 1 {
 			directDeps = append(directDeps, m.Name)
-			directKeys = append(directKeys, m.Key())
+			directKeys = append(directKeys, (selection.ModuleKey{Name: m.Name, Version: m.Version}).String())
 		}
 	}
 

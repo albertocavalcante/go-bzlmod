@@ -377,3 +377,16 @@ func TestLeadingZeroComparison(t *testing.T) {
 		t.Fatalf("Max = %s, want 1.0.7", got)
 	}
 }
+
+func TestSortMixedMalformedVersions(t *testing.T) {
+	for _, versions := range [][]string{
+		{"10", "1_", "2"},
+		{"2", "10", "1_"},
+		{"1_", "2", "10"},
+	} {
+		Sort(versions)
+		if got := strings.Join(versions, ","); got != "2,10,1_" {
+			t.Errorf("sorted = %s, want 2,10,1_", got)
+		}
+	}
+}

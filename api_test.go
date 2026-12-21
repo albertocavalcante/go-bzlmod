@@ -2675,3 +2675,20 @@ bazel_dep(name = "mmm_dep", version = "1.0.0")`)
 		t.Errorf("Modules list is not sorted by name: %v", names)
 	}
 }
+
+func TestRegistryTargetUsesCanonicalBuiltinDependencyKey(t *testing.T) {
+	files := map[string]string{
+		"/modules/alpha/1.0/MODULE.bazel": discoveryModule("alpha", "1.0"),
+	}
+	result, err := Resolve(context.Background(), RegistrySource{Name: "alpha", Version: "1.0"},
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)),
+		WithBazelVersion("9.3.3"), WithIncludeBuiltinModules(true),
+		WithBazelToolsLookup(func(string) []bazeltools.ToolDep { return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := result.Module("alpha")
+	if target == nil || !slices.Equal(target.DependencyKeys, []string{"bazel_tools@_"}) {
+		t.Fatalf("target = %+v, want dependency key bazel_tools@_", target)
+	}
+}

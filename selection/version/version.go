@@ -191,6 +191,28 @@ func Compare(a, b string) int {
 		return strings.Compare(a, b)
 	}
 
+	return compareParsed(va, vb)
+}
+
+// CompareForSort compares versions in a consistent order even if some inputs
+// cannot be parsed as Bazel versions. Valid versions come first in Bazel order,
+// then malformed versions in lexical order. Build metadata remains ignored.
+func CompareForSort(a, b string) int {
+	va, errA := Parse(a)
+	vb, errB := Parse(b)
+	switch {
+	case errA == nil && errB == nil:
+		return compareParsed(va, vb)
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	default:
+		return strings.Compare(a, b)
+	}
+}
+
+func compareParsed(va, vb ParsedVersion) int {
 	// Empty versions sort LAST (higher than everything)
 	// Reference: Version.java line 183
 	if va.IsEmpty != vb.IsEmpty {
@@ -244,7 +266,7 @@ func compareIdentifierLists(a, b []Identifier) int {
 
 // Sort sorts a slice of version strings in ascending order.
 func Sort(versions []string) {
-	slices.SortFunc(versions, Compare)
+	slices.SortStableFunc(versions, CompareForSort)
 }
 
 // Max returns the higher of two versions.

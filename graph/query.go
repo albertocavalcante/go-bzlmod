@@ -317,17 +317,7 @@ func compareKeys(a, b ModuleKey) int {
 	if c := strings.Compare(a.Name, b.Name); c != 0 {
 		return c
 	}
-	_, errA := version.Parse(a.Version)
-	_, errB := version.Parse(b.Version)
-	switch {
-	case errA == nil && errB == nil:
-		return cmp.Or(version.Compare(a.Version, b.Version), strings.Compare(a.Version, b.Version))
-	case errA == nil:
-		return -1
-	case errB == nil:
-		return 1
-	}
-	return strings.Compare(a.Version, b.Version)
+	return cmp.Or(version.CompareForSort(a.Version, b.Version), strings.Compare(a.Version, b.Version))
 }
 
 // pathSearch caches adjacency for one AllPathsLimit query. A spur search
@@ -401,7 +391,8 @@ func comparePaths(a, b []ModuleKey) int {
 func pathKey(p []ModuleKey) string {
 	// Quoted components make the identity unambiguous even for a graph
 	// constructed with keys containing separators or invalid Bazel versions.
-	key := make([]byte, 0, len(p)*24)
+	const estimatedKeyBytes = 24
+	key := make([]byte, 0, len(p)*estimatedKeyBytes)
 	for _, k := range p {
 		key = strconv.AppendQuote(key, k.Name)
 		key = strconv.AppendQuote(key, k.Version)
