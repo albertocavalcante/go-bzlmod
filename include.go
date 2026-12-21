@@ -25,13 +25,14 @@ func parseModuleFile(filename string, ignoreDev, requireModule bool) (*ModuleInf
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
+	var origins map[build.Expr]string
 	if hasInclude(f) {
-		f, err = spliceIncludes(filename, data, ignoreDev)
+		f, origins, err = spliceIncludes(filename, data, ignoreDev)
 		if err != nil {
 			return nil, err
 		}
 	}
-	return extractModuleInfo(f, "", requireModule)
+	return extractModuleInfo(f, "", requireModule, origins)
 }
 
 func hasInclude(f *build.File) bool {
@@ -52,24 +53,24 @@ func hasInclude(f *build.File) bool {
 // rules: labels inside the module, no cycles, no module() in an included
 // file, and size limits. Included files are read through os.Root, so a
 // symlink cannot lead outside the module directory.
-func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, error) {
+func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, map[build.Expr]string, error) {
 	parsed, err := ast.ParseContent(filepath.Base(filename), data)
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", filename, err)
+		return nil, nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
 	dir, err := os.OpenRoot(filepath.Dir(filename))
 	if err != nil {
-		return nil, fmt.Errorf("open module directory: %w", err)
+		return nil, nil, fmt.Errorf("open module directory: %w", err)
 	}
 	defer func() { _ = dir.Close() }()
 
 	expanded, err := ast.ExpandIncludes(context.Background(), parsed, dir.FS(),
 		ast.IncludeOptions{Role: ast.RootModule, IgnoreDevDependency: ignoreDev})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if expanded.HasErrors() {
-		return nil, expanded.Errors[0]
+		return nil, nil, expanded.Errors[0]
 	}
 
 	files := make(map[string]*build.File, len(expanded.Files))
@@ -77,12 +78,16 @@ func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, 
 		files[mf.Path] = mf.Raw()
 	}
 	var stmts []build.Expr
-	var splice func(f *build.File) error
-	splice = func(f *build.File) error {
+	origins := map[build.Expr]string{}
+	var splice func(f *build.File, from string) error
+	splice = func(f *build.File, from string) error {
 		for _, stmt := range f.Stmt {
 			call, ok := stmt.(*build.CallExpr)
 			if !ok || buildutil.FuncName(call) != directiveInclude {
 				stmts = append(stmts, stmt)
+				if from != "" {
+					origins[stmt] = from
+				}
 				continue
 			}
 			if ignoreDev && buildutil.Bool(call, attributeDevDependency) {
@@ -95,16 +100,16 @@ func spliceIncludes(filename string, data []byte, ignoreDev bool) (*build.File, 
 			if !ok {
 				return fmt.Errorf("include in %s: %q was not expanded", filename, label.Value)
 			}
-			if err := splice(included); err != nil {
+			if err := splice(included, path); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	if err := splice(expanded.Files[0].Raw()); err != nil {
-		return nil, err
+	if err := splice(expanded.Files[0].Raw(), ""); err != nil {
+		return nil, nil, err
 	}
-	return &build.File{Path: filename, Type: build.TypeModule, Stmt: stmts}, nil
+	return &build.File{Path: filename, Type: build.TypeModule, Stmt: stmts}, origins, nil
 }
 
 // dropRegistryModuleIncludes applies Bazel's rule for include() in a module
@@ -152,7 +157,7 @@ func includeShape(call *build.CallExpr) (dev, ok bool) {
 	if n := len(call.List); n == 0 || n > 2 {
 		return false, false
 	}
-	if _, isString := call.List[0].(*build.StringExpr); !isString {
+	if _, isString := unparen(call.List[0]).(*build.StringExpr); !isString {
 		return false, false
 	}
 	if len(call.List) == 1 {
@@ -163,9 +168,116 @@ func includeShape(call *build.CallExpr) (dev, ok bool) {
 		return false, false
 	}
 	name, nameOK := kw.LHS.(*build.Ident)
-	value, valueOK := kw.RHS.(*build.Ident)
+	value, valueOK := unparen(kw.RHS).(*build.Ident)
 	if !nameOK || !valueOK || name.Name != attributeDevDependency || (value.Name != literalTrue && value.Name != literalFalse) {
 		return false, false
 	}
 	return value.Name == literalTrue, true
+}
+
+// dropIgnoredComprehensions removes the top-level comprehensions of a registry
+// module that declare nothing Bazel reads from it: bazel_dep calls with a
+// literal dev_dependency = True, which Bazel ignores in any module but the
+// root, and overrides, which it also ignores there. Such a comprehension is
+// often a loop over test fixtures that the module's own tests use. Any other
+// content in it keeps it, and so keeps it unsupported: a directive anywhere
+// else in the comprehension (in a clause, in an argument) may declare a real
+// dependency, so the number of directive names in it must be the number of the
+// ignored calls found in its body.
+func dropIgnoredComprehensions(f *build.File) *build.File {
+	var kept []build.Expr
+	dropped := false
+	for _, stmt := range f.Stmt {
+		if c, ok := stmt.(*build.Comprehension); ok {
+			if n, ok := ignoredCalls(c.Body); ok && n == directiveMentions(c) {
+				dropped = true
+				continue
+			}
+		}
+		kept = append(kept, stmt)
+	}
+	if !dropped {
+		return f
+	}
+	out := *f
+	out.Stmt = kept
+	return &out
+}
+
+// ignoredCalls counts the calls in e if e is a bazel_dep call with a literal
+// dev_dependency = True or an override call, or a list, tuple or parenthesis of
+// only those; ok is false for anything else.
+func ignoredCalls(e build.Expr) (n int, ok bool) {
+	switch e := e.(type) {
+	case *build.ParenExpr:
+		return ignoredCalls(e.X)
+	case *build.ListExpr:
+		return ignoredCallsOf(e.List)
+	case *build.TupleExpr:
+		return ignoredCallsOf(e.List)
+	case *build.CallExpr:
+		switch buildutil.FuncName(e) {
+		case directiveSingleVersion, directiveMultipleVersion, directiveLocalPath, directiveGit, directiveArchive:
+			return 1, true
+		case directiveBazelDep:
+			for _, arg := range e.List {
+				if assign, ok := arg.(*build.AssignExpr); ok && assign.Op == "=" {
+					if name, ok := assign.LHS.(*build.Ident); ok && name.Name == attributeDevDependency {
+						value, ok := assign.RHS.(*build.Ident)
+						return 1, ok && value.Name == literalTrue
+					}
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+func ignoredCallsOf(list []build.Expr) (n int, ok bool) {
+	for _, e := range list {
+		k, ok := ignoredCalls(e)
+		if !ok {
+			return 0, false
+		}
+		n += k
+	}
+	return n, len(list) > 0
+}
+
+// directiveMentions counts the names of the directives that select modules
+// anywhere in e, other than as the name of a keyword argument.
+func directiveMentions(e build.Expr) int {
+	n := 0
+	build.Walk(e, func(x build.Expr, stack []build.Expr) {
+		id, ok := x.(*build.Ident)
+		if !ok {
+			return
+		}
+		switch id.Name {
+		case directiveModule, directiveBazelDep, directiveSingleVersion, directiveMultipleVersion, directiveLocalPath, directiveGit, directiveArchive, directiveInclude:
+		default:
+			return
+		}
+		if len(stack) >= 2 {
+			if assign, ok := stack[len(stack)-1].(*build.AssignExpr); ok && assign.LHS == id {
+				if _, keyword := stack[len(stack)-2].(*build.CallExpr); keyword {
+					return
+				}
+			}
+		}
+		n++
+	})
+	return n
+}
+
+// unparen returns e without the parentheses around it, which Bazel's syntax
+// check does not see.
+func unparen(e build.Expr) build.Expr {
+	for {
+		p, ok := e.(*build.ParenExpr)
+		if !ok {
+			return e
+		}
+		e = p.X
+	}
 }

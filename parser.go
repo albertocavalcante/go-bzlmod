@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -82,6 +83,73 @@ func ParseRootModuleContent(content string) (*ModuleInfo, error) {
 	return parseModuleContent("MODULE.bazel", []byte(content), false, "")
 }
 
+// ParseRegistryModuleContent parses the MODULE.bazel of version of a module
+// that a registry serves. The version is the registry's coordinate and is
+// authoritative: module()'s own version, which may be computed, is not read.
+// Like the resolver, it ignores include() in such a module, where Bazel allows
+// none, and a comprehension that declares only dev dependencies and overrides,
+// which Bazel ignores in such a module. The version must not be empty; use
+// ParseModuleContent when the coordinate is not known.
+func ParseRegistryModuleContent(content, version string) (*ModuleInfo, error) {
+	if version == "" {
+		return nil, errors.New("parse registry module: the version is required")
+	}
+	return parseModuleWithRegistryVersion("MODULE.bazel", []byte(content), version)
+}
+
+// ResolvedSyntax parses a MODULE.bazel into its syntax tree and replaces, in
+// every argument of every top-level statement, the names that were bound once
+// at the top level to a literal by that literal (see the README for what counts
+// as one). Positional arguments, as in use_repo(ext, REPO) and
+// register_toolchains(TOOLCHAIN), keyword arguments, the arguments of an
+// extension's tag calls and of a use_extension() inside another call are all
+// covered, and a replaced value starts where the name it replaces did, so
+// positions in the tree are positions in the file.
+//
+// The tree is the one this package's own parser reads, so a caller that reads
+// it too (go-bzlmod-ast's ParseSyntax) sees the same values as ParseModuleContent
+// does. Nothing is evaluated: what is still computed after resolution is still
+// computed, and it is the caller's to report. include() is not followed.
+func ResolvedSyntax(filename string, content []byte) (*build.File, error) {
+	f, err := build.ParseModule(filename, content)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", filename, err)
+	}
+	resolveTopLevelConstants(f)
+	return f, nil
+}
+
+// ResolvedRegistrySyntax is ResolvedSyntax for the MODULE.bazel of a module
+// that a registry serves, as ParseRegistryModuleContent reads it: include()
+// calls that are dev_dependency ones and comprehensions that declare only dev
+// dependencies and overrides are removed, because Bazel ignores them in such
+// a module. Any other include() is a *BadModuleError, as Bazel rejects the
+// module. version must not be empty.
+func ResolvedRegistrySyntax(filename string, content []byte, version string) (*build.File, error) {
+	if version == "" {
+		return nil, errors.New("parse registry module: the version is required")
+	}
+	f, err := build.ParseModule(filename, content)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", filename, err)
+	}
+	return registryTree(f)
+}
+
+// registryTree applies to the syntax tree of a registry module what Bazel does
+// with such a module. Names are resolved first, so a dev_dependency given as a
+// constant is seen as the literal it is when deciding what Bazel ignores.
+func registryTree(f *build.File) (*build.File, error) {
+	resolveTopLevelConstants(f)
+	if hasInclude(f) {
+		var err error
+		if f, err = dropRegistryModuleIncludes(f); err != nil {
+			return nil, err
+		}
+	}
+	return dropIgnoredComprehensions(f), nil
+}
+
 func parseModule(filename string, content []byte) (*ModuleInfo, error) {
 	return parseModuleWithRegistryVersion(filename, content, "")
 }
@@ -99,12 +167,12 @@ func parseModuleContent(filename string, content []byte, requireModule bool, reg
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
-	if registryVersion != "" && hasInclude(f) {
-		if f, err = dropRegistryModuleIncludes(f); err != nil {
+	if registryVersion != "" {
+		if f, err = registryTree(f); err != nil {
 			return nil, err
 		}
 	}
-	info, err := extractModuleInfo(f, registryVersion, requireModule)
+	info, err := extractModuleInfo(f, registryVersion, requireModule, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -119,10 +187,39 @@ func parseModuleContent(filename string, content []byte, requireModule bool, reg
 //
 // Reference: ModuleFileGlobals.java
 // See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
-func extractModuleInfo(f *build.File, registryVersion string, requireModule bool) (*ModuleInfo, error) {
+//
+// origins names the included file each statement of f came from; a statement
+// of the parsed file itself is not in it.
+func extractModuleInfo(f *build.File, registryVersion string, requireModule bool, origins map[build.Expr]string) (*ModuleInfo, error) {
+	info, err := extractModuleInfoFrom(f, registryVersion, requireModule)
+	var u *UnsupportedInputError
+	if errors.As(err, &u) && u.at != nil && len(origins) > 0 {
+		for _, stmt := range f.Stmt {
+			if file, ok := origins[stmt]; ok && holds(stmt, u.at) {
+				u.File = file
+				break
+			}
+		}
+	}
+	return info, err
+}
+
+// holds reports whether target is root or part of it.
+func holds(root, target build.Expr) bool {
+	found := false
+	build.Walk(root, func(x build.Expr, _ []build.Expr) {
+		if x == target {
+			found = true
+		}
+	})
+	return found
+}
+
+func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule bool) (*ModuleInfo, error) {
 	if err := validateDirectivePlacement(f); err != nil {
 		return nil, err
 	}
+	resolveTopLevelConstants(f)
 	info := &ModuleInfo{
 		Dependencies:      []Dependency{},
 		NodepDependencies: []Dependency{},
@@ -142,7 +239,7 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 
 		funcName := buildutil.FuncName(call)
 		if funcName == directiveInclude {
-			return nil, &UnsupportedInputError{Directive: funcName}
+			return nil, unsupportedAt(call, UnsupportedInputError{Directive: funcName})
 		}
 		if err := validateLiteralArguments(call, funcName, registryVersion != ""); err != nil {
 			return nil, err
@@ -171,8 +268,8 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 				info.Version = registryVersion
 			}
 			info.CompatibilityLevel = buildutil.Int(call, attributeCompatibilityLevel)
-			if value, present, err := integerAttribute(call, attributeCompatibilityLevel); err != nil {
-				return nil, &UnsupportedInputError{Directive: funcName, Attribute: attributeCompatibilityLevel}
+			if value, present, at, err := integerAttribute(call, attributeCompatibilityLevel); err != nil {
+				return nil, unsupportedAt(at, UnsupportedInputError{Directive: funcName, Attribute: attributeCompatibilityLevel})
 			} else if present {
 				info.CompatibilityLevel = value
 			}
@@ -194,9 +291,9 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 		// See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
 		case directiveBazelDep:
 			seenOtherDirective = true
-			maximum, maximumSet, err := integerAttribute(call, attributeMaxCompatibilityLevel)
+			maximum, maximumSet, at, err := integerAttribute(call, attributeMaxCompatibilityLevel)
 			if err != nil {
-				return nil, &UnsupportedInputError{Directive: funcName, Attribute: attributeMaxCompatibilityLevel}
+				return nil, unsupportedAt(at, UnsupportedInputError{Directive: funcName, Attribute: attributeMaxCompatibilityLevel})
 			}
 			dep := Dependency{
 				Name:                     buildutil.String(call, "name"),
@@ -307,7 +404,9 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 	return info, nil
 }
 
-func integerAttribute(call *build.CallExpr, name string) (value int, present bool, err error) {
+// integerAttribute reads an integer keyword argument. When it is present but
+// not a literal integer, err is set and at is the expression to blame.
+func integerAttribute(call *build.CallExpr, name string) (value int, present bool, at build.Expr, err error) {
 	for _, arg := range call.List {
 		assign, ok := arg.(*build.AssignExpr)
 		if !ok {
@@ -320,17 +419,17 @@ func integerAttribute(call *build.CallExpr, name string) (value int, present boo
 		literal, ok := assign.RHS.(*build.LiteralExpr)
 		if ok {
 			value, err = parseIntegerToken(literal.Token)
-			return value, true, err
+			return value, true, assign.RHS, err
 		}
 		if unary, ok := assign.RHS.(*build.UnaryExpr); ok && unary.Op == "-" {
 			if literal, ok := unary.X.(*build.LiteralExpr); ok {
 				value, err = parseIntegerToken("-" + literal.Token)
-				return value, true, err
+				return value, true, assign.RHS, err
 			}
 		}
-		return 0, true, fmt.Errorf("nonliteral integer attribute %s", name)
+		return 0, true, assign.RHS, fmt.Errorf("nonliteral integer attribute %s", name)
 	}
-	return 0, false, nil
+	return 0, false, nil, nil
 }
 
 // validateLiteralArguments rejects computed coordinates instead of turning
@@ -359,17 +458,17 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 	for _, arg := range call.List {
 		assign, ok := arg.(*build.AssignExpr)
 		if !ok || assign.Op != "=" {
-			return &UnsupportedInputError{Directive: directive, Reason: "only explicit keyword arguments are supported"}
+			return unsupportedAt(arg, UnsupportedInputError{Directive: directive, Reason: "only explicit keyword arguments are supported"})
 		}
 		name, ok := assign.LHS.(*build.Ident)
 		if !ok || seen[name.Name] {
-			return &UnsupportedInputError{Directive: directive, Reason: "keyword arguments must be unique identifiers"}
+			return unsupportedAt(arg, UnsupportedInputError{Directive: directive, Reason: "keyword arguments must be unique identifiers"})
 		}
 		seen[name.Name] = true
 		if directive == directiveBazelDep && name.Name == attributeDevDependency {
 			boolean, ok := assign.RHS.(*build.Ident)
 			if !ok || (boolean.Name != literalTrue && boolean.Name != literalFalse) {
-				return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
+				return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 			}
 		}
 		if directive == directiveModule && name.Name == attributeVersion && registryVersionKnown {
@@ -380,17 +479,17 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 				continue
 			}
 			if _, ok := assign.RHS.(*build.StringExpr); !ok {
-				return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
+				return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 			}
 		}
 		if slices.Contains(listsOnly, name.Name) {
 			list, ok := assign.RHS.(*build.ListExpr)
 			if !ok {
-				return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
+				return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 			}
 			for _, value := range list.List {
 				if _, ok := value.(*build.StringExpr); !ok {
-					return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
+					return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 				}
 			}
 		}
@@ -431,7 +530,7 @@ func validateDirectivePlacement(f *build.File) error {
 					return
 				}
 			}
-			invalid = &UnsupportedInputError{Directive: ident.Name, Reason: "must be a direct top-level call; aliases and rebinding are unsupported"}
+			invalid = unsupportedAt(ident, UnsupportedInputError{Directive: ident.Name, Reason: "must be a direct top-level call; aliases and rebinding are unsupported"})
 		}
 	})
 	return invalid
@@ -450,4 +549,14 @@ func sha256Integrity(hexDigest string) string {
 		return ""
 	}
 	return "sha256-" + base64.StdEncoding.EncodeToString(digest)
+}
+
+// unsupportedAt completes u with where in the input the expression starts.
+func unsupportedAt(at build.Expr, u UnsupportedInputError) *UnsupportedInputError {
+	if at != nil {
+		start, _ := at.Span()
+		u.Line, u.Column = start.Line, start.LineRune
+		u.at = at
+	}
+	return &u
 }

@@ -296,3 +296,12 @@ func TestModuleFileWithoutModuleStillRequiredOutsideRoot(t *testing.T) {
 		t.Errorf("parseLocalPathOverrideModule error = %v; want missing module() error", err)
 	}
 }
+
+// Bazel drops parentheses around an argument, so include(("//:x"), ...) has
+// the shape of include("//:x").
+func TestIncludeShapeIgnoresParentheses(t *testing.T) {
+	_, err := ParseRegistryModuleContent("module(name = 'm', version = '1')\ninclude((\"//:x.MODULE.bazel\"), dev_dependency = (True))\n", "1")
+	if err != nil {
+		t.Errorf("err = %v, want the dev include accepted", err)
+	}
+}
