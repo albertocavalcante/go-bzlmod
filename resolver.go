@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/albertocavalcante/go-bzlmod/bazeltools"
 	"github.com/albertocavalcante/go-bzlmod/graph"
 	"github.com/albertocavalcante/go-bzlmod/internal/compat"
+	registrytypes "github.com/albertocavalcante/go-bzlmod/registry"
 	"github.com/albertocavalcante/go-bzlmod/selection"
 	"github.com/albertocavalcante/go-bzlmod/selection/version"
 )
@@ -66,7 +68,7 @@ func bazelToolsRootDeps(
 		rootDeps = append(rootDeps, Dependency{
 			Name:       toolDep.Name,
 			Version:    toolDep.Version,
-			IsNodepDep: true,
+			IsNodepDep: bazeltools.IsNodepDependency(bazelVersion, toolDep.Name),
 		})
 	}
 	return rootDeps
@@ -105,6 +107,9 @@ type selectionResolver struct {
 	// unfetched maps each override that buildDepGraph stubbed (see
 	// UnfetchedSourceOverrides) to its override type.
 	unfetched map[string]string
+	// originalDeps records declarations before discovery overrides or selection
+	// transform them. It is only populated for the unused-module view.
+	originalDeps map[selection.ModuleKey][]selection.DepSpec
 }
 
 // buildRegistry constructs a Registry from ResolutionOptions.
@@ -131,6 +136,10 @@ func (r *selectionResolver) Resolve(ctx context.Context, rootModule *ModuleInfo)
 	if rootModule == nil {
 		return nil, fmt.Errorf("root module is nil")
 	}
+	// Normalize the selection identity without mutating caller-owned data.
+	rootCopy := *rootModule
+	rootCopy.Version = registrytypes.NormalizeVersion(rootCopy.Version)
+	rootModule = &rootCopy
 	if err := validateOverrideRegistries(rootModule.Overrides); err != nil {
 		return nil, err
 	}
@@ -155,12 +164,19 @@ func (r *selectionResolver) Resolve(ctx context.Context, rootModule *ModuleInfo)
 		}
 	}
 
-	// Phase 2: Convert overrides to selection package format
+	// Phase 2: Convert overrides to selection package format.
+	// Bazel 7+ rejects overrides whose names never appeared during discovery.
+	// Bazel 6.6.0 does not perform this check.
 	overrides := convertOverrides(rootModule.Overrides)
+	if r.options.BazelVersion == "" || version.Compare(r.options.BazelVersion, "7.0.0") >= 0 {
+		if err := verifyOverrideModules(depGraph, overrides); err != nil {
+			return nil, err
+		}
+	}
 
 	// Phase 3: Run Bazel's selection algorithm
 	originalRootDeps := slices.Clone(depGraph.Modules[depGraph.RootKey].Deps)
-	result, err := selection.RunContext(ctx, depGraph, overrides)
+	result, err := selection.RunBazelContext(ctx, depGraph, overrides)
 	if err != nil {
 		return nil, fmt.Errorf("selection algorithm: %w", err)
 	}
@@ -192,12 +208,12 @@ func (r *selectionResolver) buildDepSpecs(deps []Dependency, isRoot bool, overri
 			continue
 		}
 
-		depVersion := dep.Version
+		depVersion := registrytypes.NormalizeVersion(dep.Version)
 		if override, ok := overrideMap[dep.Name]; ok {
 			switch override.Type {
 			case overrideTypeSingleVersion:
 				if override.Version != "" {
-					depVersion = override.Version
+					depVersion = registrytypes.NormalizeVersion(override.Version)
 				}
 			case overrideTypeGit, overrideTypeLocalPath, overrideTypeArchive:
 				// Match Bazel: non-registry overrides use empty version.
@@ -256,43 +272,82 @@ func loadSourceOverride(override Override, unfetched bool) (info *ModuleInfo, st
 	return info, false, err
 }
 
-// addBuiltinBazelToolsDeps adds Bazel's built-in bazel_tools module (and, for
-// Bazel versions before 9.0.0, the local_config_platform module it used to
-// depend on) to modules, so the MODULE.tools dependencies participate in
-// selection even though the root module never declares them directly. It
-// returns rootDeps with a dep spec for bazel_tools appended, or rootDeps
-// unchanged if no BazelVersion was configured.
+// appendBuiltinDeps models ModuleThreadContext.buildModule (Bazel 9.0.0):
+// every module has a dependency on each builtin, excluding itself.
+// https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleThreadContext.java
+func (r *selectionResolver) appendBuiltinDeps(deps []selection.DepSpec, moduleName string) []selection.DepSpec {
+	if r.options.BazelVersion == "" {
+		return deps
+	}
+	if moduleName != builtinBazelToolsModule {
+		deps = append(deps, selection.DepSpec{Name: builtinBazelToolsModule, MaxCompatibilityLevel: -1})
+	}
+	if moduleName != builtinLocalConfigPlatformModule && includeVisibleLocalConfigPlatform(r.options.BazelVersion) {
+		deps = append(deps, selection.DepSpec{Name: builtinLocalConfigPlatformModule, MaxCompatibilityLevel: -1})
+	}
+	return deps
+}
+
+// addBuiltinBazelToolsDeps adds Bazel's built-in module(s), separating nodep
+// requirements from regular dependencies as declared in MODULE.tools.
 func (r *selectionResolver) addBuiltinBazelToolsDeps(
 	modules map[selection.ModuleKey]*selection.Module,
 	buildDepSpecs func([]Dependency, bool) []selection.DepSpec,
 	rootDeps []selection.DepSpec,
+	rootName string,
 ) []selection.DepSpec {
 	if r.options.BazelVersion == "" {
 		return rootDeps
 	}
 
-	builtinToolSpecs := buildDepSpecs(
-		bazelToolsRootDeps(
-			r.options.BazelVersion,
-			r.options.BazelToolsLookup,
-			r.options.BazelToolsTransformer,
-		),
-		true,
+	tools := bazelToolsRootDeps(
+		r.options.BazelVersion,
+		r.options.BazelToolsLookup,
+		r.options.BazelToolsTransformer,
 	)
-	builtinDeps := make([]selection.DepSpec, 0, len(builtinToolSpecs)+1)
-	if includeVisibleLocalConfigPlatform(r.options.BazelVersion) {
-		localConfigKey := selection.ModuleKey{Name: builtinLocalConfigPlatformModule, Version: ""}
-		modules[localConfigKey] = &selection.Module{Key: localConfigKey}
-		builtinDeps = append(builtinDeps, selection.DepSpec{Name: builtinLocalConfigPlatformModule})
+	var toolDeps, toolNodepDeps []Dependency
+	for _, dep := range tools {
+		if dep.IsNodepDep {
+			toolNodepDeps = append(toolNodepDeps, dep)
+		} else {
+			toolDeps = append(toolDeps, dep)
+		}
 	}
-	builtinDeps = append(builtinDeps, builtinToolSpecs...)
 
-	bazelToolsKey := selection.ModuleKey{Name: builtinBazelToolsModule, Version: ""}
-	modules[bazelToolsKey] = &selection.Module{
-		Key:  bazelToolsKey,
-		Deps: builtinDeps,
+	if includeVisibleLocalConfigPlatform(r.options.BazelVersion) {
+		localConfigKey := selection.ModuleKey{Name: builtinLocalConfigPlatformModule}
+		// LocalConfigPlatformFunction (Bazel 6.6–8.6) generates a
+		// MODULE.bazel depending on platforms@0.0.7. Custom tool lookups
+		// supply synthetic dependency sets: use their platforms coordinate
+		// when present and otherwise avoid injecting unrelated registry IO.
+		var platformDeps []Dependency
+		for _, tool := range toolDeps {
+			if tool.Name == "platforms" {
+				platform := tool
+				if r.options.BazelToolsLookup == nil && r.options.BazelToolsTransformer == nil {
+					platform.Version = "0.0.7"
+				}
+				platformDeps = append(platformDeps, platform)
+				break
+			}
+		}
+		localDeps := r.appendBuiltinDeps(buildDepSpecs(platformDeps, false), builtinLocalConfigPlatformModule)
+		modules[localConfigKey] = &selection.Module{Key: localConfigKey, Deps: localDeps}
+		if r.originalDeps != nil {
+			r.originalDeps[localConfigKey] = r.buildDepSpecs(platformDeps, false, nil)
+		}
 	}
-	return append(rootDeps, selection.DepSpec{Name: builtinBazelToolsModule})
+
+	bazelToolsKey := selection.ModuleKey{Name: builtinBazelToolsModule}
+	if r.originalDeps != nil {
+		r.originalDeps[bazelToolsKey] = r.buildDepSpecs(toolDeps, false, nil)
+	}
+	modules[bazelToolsKey] = &selection.Module{
+		Key:       bazelToolsKey,
+		Deps:      r.appendBuiltinDeps(buildDepSpecs(toolDeps, false), builtinBazelToolsModule),
+		NodepDeps: buildDepSpecs(toolNodepDeps, false),
+	}
+	return r.appendBuiltinDeps(rootDeps, rootName)
 }
 
 // buildDepGraph fetches all transitive dependencies and builds a selection.DepGraph.
@@ -307,6 +362,10 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 	moduleInfoCache := make(map[string]*ModuleInfo)
 	overrideMap := overrideIndex(rootModule.Overrides)
 	r.unfetched = make(map[string]string)
+	r.originalDeps = nil
+	if r.options.IncludeUnusedModules {
+		r.originalDeps = make(map[selection.ModuleKey][]selection.DepSpec)
+	}
 
 	buildDepSpecs := func(deps []Dependency, isRoot bool) []selection.DepSpec {
 		specs := r.buildDepSpecs(deps, isRoot, overrideMap)
@@ -328,7 +387,10 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 	}
 
 	rootDeps := buildDepSpecs(rootModule.Dependencies, true)
-	rootDeps = r.addBuiltinBazelToolsDeps(modules, buildDepSpecs, rootDeps)
+	if r.originalDeps != nil {
+		r.originalDeps[rootKey] = r.buildDepSpecs(rootModule.Dependencies, true, nil)
+	}
+	rootDeps = r.addBuiltinBazelToolsDeps(modules, buildDepSpecs, rootDeps, rootModule.Name)
 
 	rootNodepDeps := buildDepSpecs(rootModule.NodepDependencies, true)
 	modules[rootKey] = &selection.Module{
@@ -405,7 +467,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 						return nil, nil, fmt.Errorf("resolve override for %s: %w", dep.Name, err)
 					}
 					key = selection.ModuleKey{Name: dep.Name, Version: ""}
-					localDeps := buildDepSpecs(localModule.Dependencies, false)
+					localDeps := r.appendBuiltinDeps(buildDepSpecs(localModule.Dependencies, false), dep.Name)
 					localNodepDeps := buildDepSpecs(localModule.NodepDependencies, false)
 					mu.Lock()
 					if stubbed {
@@ -414,6 +476,9 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 					moduleInfoCache[dep.Name+"@"] = localModule
 					if !visited[key] {
 						visited[key] = true
+						if r.originalDeps != nil {
+							r.originalDeps[key] = r.buildDepSpecs(localModule.Dependencies, false, nil)
+						}
 						modules[key] = &selection.Module{Key: key, Deps: localDeps, NodepDeps: localNodepDeps, CompatLevel: localModule.CompatibilityLevel}
 						for _, d := range localDeps {
 							knownNames[d.Name] = true
@@ -427,7 +492,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 					continue
 				case overrideTypeSingleVersion:
 					if override.Version != "" {
-						key = selection.ModuleKey{Name: dep.Name, Version: override.Version}
+						key = selection.ModuleKey{Name: dep.Name, Version: registrytypes.NormalizeVersion(override.Version)}
 					}
 				}
 			}
@@ -474,13 +539,16 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 					return
 				}
 
-				deps := buildDepSpecs(moduleInfo.Dependencies, false)
+				deps := r.appendBuiltinDeps(buildDepSpecs(moduleInfo.Dependencies, false), k.Name)
 				nodepDeps := buildDepSpecs(moduleInfo.NodepDependencies, false)
 
 				mu.Lock()
 				// Kept for the post-resolution Bazel compatibility check and the
 				// graph's requested versions.
 				moduleInfoCache[k.Name+"@"+k.Version] = moduleInfo
+				if r.originalDeps != nil {
+					r.originalDeps[k] = r.buildDepSpecs(moduleInfo.Dependencies, false, nil)
+				}
 				modules[k] = &selection.Module{
 					Key:         k,
 					Deps:        deps,
@@ -544,6 +612,30 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 	}, moduleInfoCache, nil
 }
 
+// verifyOverrideModules rejects unused root overrides as Bazel does after
+// discovery, before selection prunes versions.
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/BazelModuleResolutionFunction.java
+func verifyOverrideModules(graph *selection.DepGraph, overrides map[string]selection.Override) error {
+	if len(overrides) == 0 {
+		return nil
+	}
+	discovered := make(map[string]bool)
+	for key := range graph.Modules {
+		discovered[key.Name] = true
+	}
+	var missing []string
+	for name := range overrides {
+		if !discovered[name] {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return &BadModuleError{Message: fmt.Sprintf("the root module specifies overrides on nonexistent module(s): %s", strings.Join(missing, ", "))}
+	}
+	return nil
+}
+
 // convertOverrides converts gobzlmod.Override to selection.Override.
 func convertOverrides(overrides []Override) map[string]selection.Override {
 	result := make(map[string]selection.Override)
@@ -551,12 +643,16 @@ func convertOverrides(overrides []Override) map[string]selection.Override {
 		switch o.Type {
 		case overrideTypeSingleVersion:
 			result[o.ModuleName] = &selection.SingleVersionOverride{
-				Version:  o.Version,
+				Version:  registrytypes.NormalizeVersion(o.Version),
 				Registry: o.Registry,
 			}
 		case overrideTypeMultiple:
+			versions := slices.Clone(o.Versions)
+			for i, v := range versions {
+				versions[i] = registrytypes.NormalizeVersion(v)
+			}
 			result[o.ModuleName] = &selection.MultipleVersionOverride{
-				Versions: o.Versions,
+				Versions: versions,
 				Registry: o.Registry,
 			}
 		case overrideTypeGit, overrideTypeLocalPath, overrideTypeArchive:
@@ -574,41 +670,36 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 	defaultRegistry := r.registry.BaseURL()
 	overridesByModule := overrideIndex(rootModule.Overrides)
 
-	sourceGraph := result.ResolvedGraph
+	selectedGraph := result.ResolvedGraph
+	sourceGraph := selectedGraph
 	if r.options.IncludeUnusedModules {
-		sourceGraph = result.UnprunedGraph
+		selectedGraph = result.UnprunedGraph
+		sourceGraph = augmentModuleGraph(selectedGraph, r.originalDeps)
 	}
 
-	// Compute reachability from root's production, dev, and builtin fronts.
-	// A module is dev-only iff reachable from dev deps and not from prod deps.
+	// Bazel's graph command traverses the selected edges (and original edges
+	// with --include_unused) from the root, filtering built-in keys at every
+	// step. Discovered but unreachable nodes must never leak into the view.
 	rootKey := selection.ModuleKey{Name: rootModule.Name, Version: rootModule.Version}
-	prodStarts, devStarts, builtinStarts := computeReachabilityFronts(rootModule, sourceGraph, rootKey, r.options.IncludeDevDeps)
-	prodReachable := computeReachableKeys(sourceGraph, prodStarts)
-	devReachable := computeReachableKeys(sourceGraph, devStarts)
-	builtinReachable := computeReachableKeys(sourceGraph, builtinStarts)
-	usedKeys := make(map[selection.ModuleKey]bool, len(result.ResolvedGraph))
-	for key := range result.ResolvedGraph {
-		usedKeys[key] = true
-	}
-	allVisible := make(map[selection.ModuleKey]bool, len(sourceGraph))
+	prodStarts, devStarts, builtinStarts := computeReachabilityFronts(rootModule, selectedGraph[rootKey].Deps, r.options.IncludeDevDeps)
 	if r.options.IncludeUnusedModules {
-		for key := range sourceGraph {
-			if key != rootKey {
-				allVisible[key] = true
-			}
-		}
+		originalProd, originalDev, _ := computeReachabilityFronts(rootModule, r.originalDeps[rootKey], r.options.IncludeDevDeps)
+		prodStarts = append(prodStarts, originalProd...)
+		devStarts = append(devStarts, originalDev...)
 	}
-
-	visibility := moduleVisibility{
-		rootKey:               rootKey,
-		includeUnusedModules:  r.options.IncludeUnusedModules,
-		includeBuiltinModules: r.options.IncludeBuiltinModules,
-		allVisible:            allVisible,
-		prodReachable:         prodReachable,
-		devReachable:          devReachable,
-		builtinReachable:      builtinReachable,
+	allow := func(key selection.ModuleKey) bool {
+		return r.options.IncludeBuiltinModules || !r.isBuiltinKey(key)
 	}
-	isVisible := visibility.isVisible
+	prodReachable := computeReachableKeys(sourceGraph, prodStarts, rootKey, allow)
+	devReachable := computeReachableKeys(sourceGraph, devStarts, rootKey, allow)
+	builtinReachable := computeReachableKeys(sourceGraph, builtinStarts, rootKey, allow)
+	visible := make(map[selection.ModuleKey]bool, len(sourceGraph))
+	mapsCopyInto(visible, prodReachable)
+	mapsCopyInto(visible, devReachable)
+	mapsCopyInto(visible, builtinReachable)
+	isVisible := func(key selection.ModuleKey) bool {
+		return key != rootKey && visible[key]
+	}
 
 	// Pre-compute reverse-dependency index in O(n*d) for efficient requiredBy lookup.
 	reverseIndex := make(map[selection.ModuleKey][]selection.ModuleKey)
@@ -638,7 +729,8 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 				registryURL = moduleRegistry
 			}
 		}
-		if key.Name == builtinBazelToolsModule || key.Name == builtinLocalConfigPlatformModule {
+		_, loaded := selectedGraph[key]
+		if r.isBuiltinKey(key) || !loaded {
 			registryURL = ""
 		}
 
@@ -662,8 +754,9 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 		}
 
 		slices.Sort(requiredBy)
-		isDevDep := devReachable[key] && !prodReachable[key]
-		unused := !usedKeys[key]
+		isDevDep := devReachable[key] && !prodReachable[key] && !builtinReachable[key]
+		_, used := result.ResolvedGraph[key]
+		unused := !used
 		_, depsUnknown := r.unfetched[key.Name]
 
 		resolved.Modules = append(resolved.Modules, ModuleToResolve{
@@ -676,7 +769,7 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 			RequiredBy:     requiredBy,
 			Unused:         unused,
 
-			DependenciesUnknown: depsUnknown,
+			DependenciesUnknown: depsUnknown || !loaded,
 		})
 	}
 
@@ -697,77 +790,63 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 			name, r.unfetched[name]))
 	}
 
-	resolved.Graph = buildSelectionGraph(rootModule, sourceGraph, prodStarts, devStarts, builtinStarts, prodReachable, devReachable, builtinReachable, r.options.IncludeUnusedModules, r.options.IncludeBuiltinModules)
-	annotateSelectionGraph(resolved.Graph, rootModule, moduleInfoCache, sourceGraph, r.options.IncludeDevDeps, devReachable, prodReachable)
+	resolved.Graph = buildSelectionGraph(rootModule, sourceGraph, prodStarts, devStarts, builtinStarts, visible, allow)
+	annotateSelectionGraph(resolved.Graph, rootModule, moduleInfoCache, selectedGraph, r.options.IncludeDevDeps, r.options.IncludeUnusedModules, devReachable, prodReachable, builtinReachable)
 	moduleDepths := calculateModuleDepthsSelection(resolved.Graph)
 	for i := range resolved.Modules {
 		key := graph.ModuleKey{Name: resolved.Modules[i].Name, Version: resolved.Modules[i].Version}
 		resolved.Modules[i].Depth = moduleDepths[key]
 	}
 
-	// Check yanked/deprecated versions if enabled
-	if r.options.CheckYanked || r.options.WarnDeprecated {
-		checkModuleMetadata(ctx, r.registry, r.options, resolved)
-	}
-
-	// Check Bazel compatibility if enabled and a Bazel version is specified
-	if r.options.BazelCompatibilityMode != BazelCompatibilityOff && r.options.BazelVersion != "" {
-		checkModuleBazelCompatibility(resolved.Modules, moduleInfoCache, r.options.BazelVersion)
-	}
-
-	// Check field version compatibility if a Bazel version is specified
+	// Check field version compatibility if a Bazel version is specified.
 	if r.options.BazelVersion != "" {
 		fieldWarnings := checkFieldCompatibility(rootModule, r.options.BazelVersion)
 		resolved.Summary.FieldWarnings = append(resolved.Summary.FieldWarnings, fieldWarnings...)
 	}
 
-	// Compute summary and apply configured behaviors.
-	computeSummary(resolved)
-	if err := applyYankedBehavior(resolved, r.options); err != nil {
-		return nil, err
-	}
-	applyDeprecatedWarnings(resolved, r.options)
-	if err := applyBazelCompatBehavior(resolved, r.options); err != nil {
-		return nil, err
-	}
-
-	if err := enrichResolutionList(ctx, r.registry, r.options, rootModule.Overrides, resolved); err != nil {
+	if err := r.applySelectedModuleChecks(ctx, resolved, result, rootModule, moduleInfoCache); err != nil {
 		return nil, err
 	}
 
 	return resolved, nil
 }
 
-// moduleVisibility decides whether a module key should appear in buildResult's
-// output, based on reachability from the root's production/dev/builtin
-// dependency fronts and the IncludeUnusedModules/IncludeBuiltinModules
-// options. The root itself is never visible (it's the implicit entry point,
-// not a resolved dependency).
-type moduleVisibility struct {
-	rootKey               selection.ModuleKey
-	includeUnusedModules  bool
-	includeBuiltinModules bool
-	allVisible            map[selection.ModuleKey]bool
-	prodReachable         map[selection.ModuleKey]bool
-	devReachable          map[selection.ModuleKey]bool
-	builtinReachable      map[selection.ModuleKey]bool
+// isBuiltinKey mirrors ModExecutor.isBuiltin (Bazel 7.0.0 and 9.3.3).
+// The local_config_platform builtin was removed in Bazel 9.
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/modcommand/ModExecutor.java
+func (r *selectionResolver) isBuiltinKey(key selection.ModuleKey) bool {
+	return key.Version == "" && (key.Name == builtinBazelToolsModule ||
+		(key.Name == builtinLocalConfigPlatformModule && includeVisibleLocalConfigPlatform(r.options.BazelVersion)))
 }
 
-func (v moduleVisibility) isVisible(key selection.ModuleKey) bool {
-	if key == v.rootKey {
-		return false
-	}
-	if v.includeUnusedModules {
-		if !v.allVisible[key] {
-			return false
+// augmentModuleGraph combines each module's selected and original dependencies.
+// BazelModuleInspectorFunction.computeAugmentedGraph (Bazel 9.3.3) also
+// creates unloaded nodes for original coordinates rewritten by an override.
+// These nodes are inspection-only and must not cause more discovery IO.
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/BazelModuleInspectorFunction.java
+func augmentModuleGraph(selected map[selection.ModuleKey]*selection.Module,
+	original map[selection.ModuleKey][]selection.DepSpec) map[selection.ModuleKey]*selection.Module {
+	augmented := make(map[selection.ModuleKey]*selection.Module, len(selected))
+	for key, module := range selected {
+		deps := make([]selection.DepSpec, 0, len(module.Deps)+len(original[key]))
+		seen := make(map[selection.ModuleKey]bool, cap(deps))
+		for _, group := range [][]selection.DepSpec{module.Deps, original[key]} {
+			for _, dep := range group {
+				depKey := dep.ToModuleKey()
+				if !seen[depKey] {
+					deps = append(deps, dep)
+					seen[depKey] = true
+				}
+				if _, loaded := selected[depKey]; !loaded {
+					augmented[depKey] = &selection.Module{Key: depKey}
+				}
+			}
 		}
-	} else if !v.prodReachable[key] && !v.devReachable[key] && !v.builtinReachable[key] {
-		return false
+		copyModule := *module
+		copyModule.Deps = deps
+		augmented[key] = &copyModule
 	}
-	if !v.includeBuiltinModules && v.builtinReachable[key] && !v.prodReachable[key] && !v.devReachable[key] {
-		return false
-	}
-	return true
+	return augmented
 }
 
 // computeReachabilityFronts classifies the root module's direct dependencies
@@ -779,14 +858,9 @@ func (v moduleVisibility) isVisible(key selection.ModuleKey) bool {
 // declared as a production dep (Bazel allows both on the same module name).
 func computeReachabilityFronts(
 	rootModule *ModuleInfo,
-	sourceGraph map[selection.ModuleKey]*selection.Module,
-	rootKey selection.ModuleKey,
+	rootDeps []selection.DepSpec,
 	includeDev bool,
 ) (prodStarts, devStarts, builtinStarts []selection.ModuleKey) {
-	rootNode, ok := sourceGraph[rootKey]
-	if !ok {
-		return nil, nil, nil
-	}
 	// Discovery filters dev edges, and selection preserves the order of
 	// ordinary edges. Match each declaration to its selected coordinate:
 	// separate aliases may select different versions of the same module.
@@ -795,10 +869,10 @@ func computeReachabilityFronts(
 		if declared.DevDependency && !includeDev {
 			continue
 		}
-		if i >= len(rootNode.Deps) {
+		if i >= len(rootDeps) {
 			break
 		}
-		key := rootNode.Deps[i].ToModuleKey()
+		key := rootDeps[i].ToModuleKey()
 		i++
 		if declared.DevDependency {
 			devStarts = append(devStarts, key)
@@ -806,8 +880,8 @@ func computeReachabilityFronts(
 			prodStarts = append(prodStarts, key)
 		}
 	}
-	for _, dep := range rootNode.Deps[i:] {
-		if dep.Name == builtinBazelToolsModule {
+	for _, dep := range rootDeps[i:] {
+		if dep.Version == "" && (dep.Name == builtinBazelToolsModule || dep.Name == builtinLocalConfigPlatformModule) {
 			builtinStarts = append(builtinStarts, dep.ToModuleKey())
 		}
 	}
@@ -817,11 +891,13 @@ func computeReachabilityFronts(
 func computeReachableKeys(
 	depGraph map[selection.ModuleKey]*selection.Module,
 	starts []selection.ModuleKey,
+	rootKey selection.ModuleKey,
+	allow func(selection.ModuleKey) bool,
 ) map[selection.ModuleKey]bool {
 	reachable := make(map[selection.ModuleKey]bool, len(starts))
 	queue := make([]selection.ModuleKey, 0, len(starts))
 	for _, k := range starts {
-		if !reachable[k] {
+		if allow(k) && !reachable[k] {
 			reachable[k] = true
 			queue = append(queue, k)
 		}
@@ -830,13 +906,16 @@ func computeReachableKeys(
 	for len(queue) > 0 {
 		key := queue[0]
 		queue = queue[1:]
+		if key == rootKey {
+			continue // Root is already visited by Bazel's graph traversal.
+		}
 		module, ok := depGraph[key]
 		if !ok {
 			continue
 		}
 		for _, dep := range module.Deps {
 			depKey := dep.ToModuleKey()
-			if !reachable[depKey] {
+			if allow(depKey) && !reachable[depKey] {
 				reachable[depKey] = true
 				queue = append(queue, depKey)
 			}
@@ -849,27 +928,10 @@ func buildSelectionGraph(
 	rootModule *ModuleInfo,
 	sourceGraph map[selection.ModuleKey]*selection.Module,
 	prodStarts, devStarts, builtinStarts []selection.ModuleKey,
-	prodReachable, devReachable, builtinReachable map[selection.ModuleKey]bool,
-	includeUnused bool,
-	includeBuiltins bool,
+	visible map[selection.ModuleKey]bool,
+	allow func(selection.ModuleKey) bool,
 ) *graph.Graph {
 	rootKey := graph.ModuleKey{Name: rootModule.Name, Version: rootModule.Version}
-	visible := make(map[selection.ModuleKey]bool, len(sourceGraph))
-	if includeUnused {
-		for key := range sourceGraph {
-			if key == (selection.ModuleKey{Name: rootModule.Name, Version: rootModule.Version}) {
-				continue
-			}
-			if !includeBuiltins && builtinReachable[key] && !prodReachable[key] && !devReachable[key] {
-				continue
-			}
-			visible[key] = true
-		}
-	} else {
-		mapsCopyInto(visible, prodReachable)
-		mapsCopyInto(visible, devReachable)
-		mapsCopyInto(visible, builtinReachable)
-	}
 
 	rootDeps := make([]graph.ModuleKey, 0, len(prodStarts)+len(devStarts)+len(builtinStarts))
 	rootSeen := make(map[graph.ModuleKey]bool)
@@ -878,7 +940,7 @@ func buildSelectionGraph(
 		// graph/types.go), so this is a same-type assignment, not a
 		// conversion.
 		gk := key
-		if !rootSeen[gk] {
+		if allow(gk) && visible[gk] && !rootSeen[gk] {
 			rootSeen[gk] = true
 			rootDeps = append(rootDeps, gk)
 		}
@@ -889,10 +951,8 @@ func buildSelectionGraph(
 	for _, key := range devStarts {
 		appendRootDep(key)
 	}
-	if includeBuiltins {
-		for _, key := range builtinStarts {
-			appendRootDep(key)
-		}
+	for _, key := range builtinStarts {
+		appendRootDep(key)
 	}
 
 	modules := []graph.SimpleModule{{
@@ -910,7 +970,7 @@ func buildSelectionGraph(
 		deps := make([]graph.ModuleKey, 0, len(module.Deps))
 		for _, dep := range module.Deps {
 			depKey := dep.ToModuleKey()
-			if !visible[depKey] {
+			if !visible[depKey] || !allow(depKey) {
 				continue
 			}
 			// depKey is already a graph.ModuleKey: the two types are aliased.
@@ -930,11 +990,11 @@ func buildSelectionGraph(
 // dependent's MODULE.bazel requested (before selection and overrides), and
 // whether the module is reachable only through root dev dependencies.
 func annotateSelectionGraph(g *graph.Graph, root *ModuleInfo, infos map[string]*ModuleInfo,
-	sourceGraph map[selection.ModuleKey]*selection.Module, includeRootDev bool,
-	devReachable, prodReachable map[selection.ModuleKey]bool,
+	sourceGraph map[selection.ModuleKey]*selection.Module, includeRootDev, includeUnused bool,
+	devReachable, prodReachable, builtinReachable map[selection.ModuleKey]bool,
 ) {
 	for key, node := range g.Modules {
-		node.DevDependency = !node.IsRoot && devReachable[key] && !prodReachable[key]
+		node.DevDependency = !node.IsRoot && devReachable[key] && !prodReachable[key] && !builtinReachable[key]
 		info := infos[key.Name+"@"+key.Version]
 		if node.IsRoot {
 			info = root
@@ -957,11 +1017,27 @@ func annotateSelectionGraph(g *graph.Graph, root *ModuleInfo, infos map[string]*
 			}
 			depKey := selected.Deps[i].ToModuleKey()
 			i++
-			if target := g.Modules[depKey]; target != nil && visibleDeps[depKey] {
-				// The graph stores one request per dependent. When two
-				// aliases converge, retain the lowest requested version.
-				if prev, ok := target.RequestedVersions[key]; !ok || version.Compare(declared.Version, prev) < 0 {
-					target.RequestedVersions[key] = declared.Version
+			if visibleDeps[depKey] {
+				if node.RepositoryAliases == nil {
+					node.RepositoryAliases = make(map[string]graph.ModuleKey)
+				}
+				repoName := cmp.Or(declared.RepoName, declared.Name)
+				node.RepositoryAliases[repoName] = depKey
+			}
+			requestedKeys := []graph.ModuleKey{depKey}
+			if includeUnused {
+				originalKey := graph.ModuleKey{Name: declared.Name, Version: registrytypes.NormalizeVersion(declared.Version)}
+				if originalKey != depKey {
+					requestedKeys = append(requestedKeys, originalKey)
+				}
+			}
+			for _, requestedKey := range requestedKeys {
+				if target := g.Modules[requestedKey]; target != nil && visibleDeps[requestedKey] {
+					// The graph stores one request per dependent. When two
+					// aliases converge, retain the lowest requested version.
+					if prev, ok := target.RequestedVersions[key]; !ok || version.Compare(declared.Version, prev) < 0 {
+						target.RequestedVersions[key] = declared.Version
+					}
 				}
 			}
 		}

@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/albertocavalcante/go-bzlmod/internal/urltext"
+	registrytypes "github.com/albertocavalcante/go-bzlmod/registry"
+	"github.com/albertocavalcante/go-bzlmod/selection/version"
 )
 
 // checkModuleMetadata fetches metadata for all modules and marks yanked/deprecated status.
@@ -34,9 +38,9 @@ import (
 // module's metadata.json, or with a blank one, yanks nothing, and one whose
 // metadata.json cannot be read or parsed leaves the module unchecked, with
 // its MetadataError set and Bazel's "Could not read metadata file" warning
-// added to list.Warnings. Resolution continues either way. Unlike Bazel, a
-// yanked_versions key that is not a valid version is tolerated, not a parse
-// error.
+// added to list.Warnings. Resolution continues either way. A malformed yanked
+// version key or two keys with the same canonical coordinate make the yank
+// information unreadable, as Bazel parses keys into Version objects.
 func checkModuleMetadata(ctx context.Context, registry Registry, opts ResolutionOptions, list *ResolutionList) {
 	// Build allowed yanked versions set for quick lookup
 	allowedYanked := buildAllowedYankedSet(opts.AllowYankedVersions)
@@ -59,13 +63,16 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 			defer wg.Done()
 
 			module := &list.Modules[idx]
-			if module.Version == "" {
+			if module.Unused || module.Version == "" {
 				return
 			}
 			origin := metadataRegistryForModule(registry, *module, opts)
 			metadata, err := moduleMetadataForVersion(ctx, origin, module.Name, module.Version)
 			if errors.Is(err, ErrModuleNotFound) {
 				return
+			}
+			if err == nil && opts.CheckYanked {
+				err = validateYankedMetadata(metadata)
 			}
 			if err != nil {
 				// A transport's own message can hold the request URL, credentials
@@ -81,7 +88,7 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 			res := result{idx: idx}
 
 			// Check yanked status
-			if metadata.IsYanked(module.Version) {
+			if opts.CheckYanked && metadata.IsYanked(module.Version) {
 				res.yanked = true
 				res.yankReason = metadata.YankReason(module.Version)
 			}
@@ -135,6 +142,24 @@ func checkModuleMetadata(ctx context.Context, registry Registry, opts Resolution
 			list.Warnings = append(list.Warnings, warning)
 		}
 	}
+}
+
+// validateYankedMetadata mirrors IndexRegistry.getYankedVersions' Version
+// parsing. Reject malformed or duplicate normalized coordinates on the
+// resolution path without changing standalone registry metadata helpers.
+func validateYankedMetadata(metadata *registrytypes.Metadata) error {
+	seen := make(map[string]bool, len(metadata.YankedVersions))
+	for _, key := range slices.Sorted(maps.Keys(metadata.YankedVersions)) {
+		parsed, err := version.Parse(key)
+		if err != nil {
+			return fmt.Errorf("invalid yanked version %q: %w", key, err)
+		}
+		if seen[parsed.Normalized] {
+			return fmt.Errorf("duplicate normalized yanked version %q", parsed.Normalized)
+		}
+		seen[parsed.Normalized] = true
+	}
+	return nil
 }
 
 // blankMetadataError reports a metadata.json holding only whitespace, which

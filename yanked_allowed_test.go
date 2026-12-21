@@ -3,6 +3,7 @@ package gobzlmod
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	lockpkg "github.com/albertocavalcante/go-bzlmod/lockfile"
@@ -55,5 +56,33 @@ func TestAllowedYankedVersionStaysMarked(t *testing.T) {
 		if !list.ToLockfile().IsYankedVersionAllowed(lockpkg.ModuleKey{Name: "alpha", Version: "1.0"}) {
 			t.Errorf("allowed %s: the lockfile does not record alpha@1.0", allowed)
 		}
+	}
+}
+
+func TestAllowedYankedVersionsNormalizeAndSplitBazelFlags(t *testing.T) {
+	files := map[string]string{
+		"/modules/alpha/1.0/MODULE.bazel": discoveryModule("alpha", "1.0"),
+		"/modules/alpha/metadata.json":    `{"versions":["1.0"],"yanked_versions":{"1.0":"broken"}}`,
+	}
+	root := ContentSource(discoveryModule("root", "1.0") + discoveryDep("alpha", "1.0"))
+	result, err := Resolve(context.Background(), root,
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)),
+		WithYankedCheck(true), WithYankedBehavior(YankedVersionError),
+		WithAllowedYankedVersions("unused@2.0,alpha@1.0+build", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := result.Module("alpha"); m == nil || !m.YankAllowed {
+		t.Fatalf("module = %+v, want allowed yanked version", m)
+	}
+
+	for _, flag := range []string{"missing-version", "bad/name@1", "alpha@bad/version"} {
+		t.Run(flag, func(t *testing.T) {
+			if _, err := Resolve(context.Background(), root,
+				WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(nil, nil)),
+				WithAllowedYankedVersions(flag)); err == nil || !strings.Contains(err.Error(), "invalid allowed yanked version") {
+				t.Fatalf("err = %v, want invalid flag before discovery", err)
+			}
+		})
 	}
 }

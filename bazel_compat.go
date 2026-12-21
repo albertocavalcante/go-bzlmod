@@ -130,17 +130,23 @@ func normalizeBazelVersion(v string) string {
 func checkModuleBazelCompatibility(modules []ModuleToResolve, moduleInfoCache map[string]*ModuleInfo, bazelVersion string) {
 	for i := range modules {
 		m := &modules[i]
+		if m.Unused {
+			continue
+		}
 
 		// Get the module's bazel_compatibility constraints from the cache
 		key := m.Name + "@" + m.Version
 		if info, ok := moduleInfoCache[key]; ok && len(info.BazelCompatibility) > 0 {
-			m.BazelCompatibility = info.BazelCompatibility
-			compatible, reason, _ := checkBazelCompatibility(bazelVersion, info.BazelCompatibility)
-			// Note: invalidConstraints are ignored here as they were already validated during parsing
-			if !compatible {
-				m.IsBazelIncompatible = true
-				m.BazelIncompatibilityReason = reason
-			}
+			markModuleBazelCompatibility(m, info.BazelCompatibility, bazelVersion)
 		}
 	}
+}
+
+// markModuleBazelCompatibility records the result of a parsed module's
+// constraints on a public resolution descriptor.
+func markModuleBazelCompatibility(module *ModuleToResolve, constraints []string, bazelVersion string) {
+	module.BazelCompatibility = constraints
+	compatible, reason, _ := checkBazelCompatibility(bazelVersion, constraints)
+	module.IsBazelIncompatible = !compatible
+	module.BazelIncompatibilityReason = reason
 }

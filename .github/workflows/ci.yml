@@ -173,6 +173,12 @@ jobs:
         with:
           go-version: "1.27.2"
 
+      - name: Compare saved Bazel release matrix (offline)
+        working-directory: e2e
+        env:
+          GO_BZLMOD_E2E_RELEASE_MATRIX: "1"
+        run: go test -race -count=1 -timeout=5m -run '^TestE2E_BazelReleaseMatrix_VisibleGraphParity$' ./...
+
       - name: Install checksum-verified Bazel 7.0.0
         run: bash scripts/install-bazel.sh "$RUNNER_TEMP/go-bzlmod-bazel"
 

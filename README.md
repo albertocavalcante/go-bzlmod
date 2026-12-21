@@ -85,7 +85,11 @@ All three input types use the same `Resolve` API.
 
 `Modules` is sorted by name. Use `result.Module("rules_go")` to find a module rather than assuming
 an array position. Multiple-version and unused-module views can contain several versions of one
-name; use the graph's module keys for version-specific queries.
+name; use the graph's module keys for version-specific queries. `WithIncludeUnusedModules(true)`
+follows reachable original and selected dependency edges, like `bazel mod graph --include_unused`.
+An original coordinate replaced before discovery is visible with `DependenciesUnknown` set.
+Each graph node's `RepositoryAliases` maps declared apparent repository names to selected module
+coordinates.
 
 For most graph operations, prefer exact `graph.ModuleKey` values. `Path` finds one shortest path,
 `ShortestPaths` and `AllPathsLimit` cap path enumeration with a positive limit, and `ToJSON` and `ToDOT` export the graph.
@@ -189,12 +193,13 @@ Defaults exclude root dev dependencies, omit implicit Bazel tools unless a Bazel
 and leave yank/deprecation checks off. Transitive dev dependencies are always excluded.
 `DefaultOptions()` is an optional bundle enabling yank warnings, deprecation warnings and a
 15-second request timeout; these are library defaults, not an exact copy of Bazel defaults.
-Yank metadata fetch failures follow Bazel's fail-open behavior: a registry without a module's
-`metadata.json`, or with a blank one, yanks nothing, and one whose `metadata.json` cannot be read or
-parsed leaves that module unchecked, with `ModuleToResolve.MetadataError` set and Bazel's "Could not
-read metadata file" warning in `Warnings`. Unlike Bazel, a `yanked_versions` key that is not a valid
-version is tolerated. For strict policy, check `MetadataError`. Allowed yanked versions can be
-configured with `WithAllowedYankedVersions`.
+Yank metadata fetch failures follow Bazel's fail-open behavior. A missing or blank `metadata.json`
+yanks nothing. An unreadable file, malformed yank coordinate, or duplicate normalized coordinate
+leaves that module unchecked, with `ModuleToResolve.MetadataError` set and a warning in `Warnings`.
+For strict policy, check `MetadataError`. Configure allowed yanked versions with
+`WithAllowedYankedVersions`, including comma-separated entries and build-metadata aliases.
+Yank, compatibility and source checks apply to selected modules, including selected hidden builtin
+dependencies, regardless of graph visibility.
 
 Direct-dependency checks compare effective root edges after overrides against selection results.
 `DirectDepsWarn` adds warnings; `DirectDepsError` returns `DirectDepsMismatchError`.
@@ -243,6 +248,9 @@ race suite, pinned linters and staticcheck, and compiles the separate E2E harnes
 bash scripts/install-bazel.sh /tmp/go-bzlmod-bazel
 GO_BZLMOD_E2E_BAZEL=/tmp/go-bzlmod-bazel/bazel bash scripts/check.sh e2e-live
 
+# Saved Bazel release matrix against the checked-in, hash-verified registry fixture:
+(cd e2e && GO_BZLMOD_E2E_RELEASE_MATRIX=1 go test -race -count=1 -timeout=5m -run '^TestE2E_BazelReleaseMatrix_VisibleGraphParity$' ./...)
+
 # Complete pinned local BCR corpus; see e2e/bcr_corpus_test.go for its revision:
 cd e2e
 GO_BZLMOD_E2E_BCR_CORPUS=1 \
@@ -250,12 +258,16 @@ GO_BZLMOD_E2E_BCR_PATH=/path/to/bazel-central-registry \
 go test -race -count=1 -timeout=5m -run TestE2E_BCRCorpus ./...
 ```
 
+The saved release matrix covers 222 cases across 37 Bazel releases, with checked-in registry inputs
+and native graph goldens. Exact tool dependencies are configured for stable releases through
+Bazel 9.4.0.
+
 The [recorded validation of the pinned 990-module snapshot](docs/BAZEL_PARITY_STATUS.md) yielded
 **954 resolutions, 25 asserted unsupported inputs, 0 unexpected failures and 11 documented monorepo
 skips**. It measured static resolution against that snapshot. The harness rejects dirty, wrong-revision
 or incomplete sparse checkouts.
-[Parity evidence](docs/BAZEL_PARITY_STATUS.md) records the remaining visible-graph mismatches and
-validation limits. [CONTRIBUTING.md](CONTRIBUTING.md) documents the review workflow.
+[Parity evidence](docs/BAZEL_PARITY_STATUS.md) records the saved release-matrix results, fixture
+provenance and remaining validation limits. [CONTRIBUTING.md](CONTRIBUTING.md) documents the review workflow.
 
 ## Benchmarks
 

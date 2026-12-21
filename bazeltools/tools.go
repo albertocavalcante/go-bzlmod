@@ -104,7 +104,7 @@ var bazel730Deps = []ToolDep{
 }
 
 // Source: https://github.com/bazelbuild/bazel/blob/7.6.2/src/MODULE.tools
-// (also used for 7.7.0, 7.7.1)
+// (also used for 7.7.0, 7.7.1, 7.7.2, 7.7.3)
 var bazel762Deps = []ToolDep{
 	{"rules_cc", "0.0.11"},
 	{"rules_java", "7.6.5"},
@@ -214,7 +214,7 @@ var bazel840Deps = []ToolDep{
 }
 
 // Source: https://github.com/bazelbuild/bazel/blob/8.4.2/src/MODULE.tools
-// (also used for 8.5.0, 8.5.1, 8.6.0)
+// (also used for 8.5.0, 8.5.1, 8.6.0, 8.7.0, 8.8.0, 8.8.1, 8.8.2, 8.9.0)
 var bazel842Deps = []ToolDep{
 	{"rules_license", "1.0.0"},
 	{"buildozer", "7.1.2"},
@@ -227,6 +227,7 @@ var bazel842Deps = []ToolDep{
 	{"rules_cc", "0.1.1"},
 	{"rules_python", "0.40.0"},
 	{"rules_shell", "0.2.0"},
+	{"apple_support", "1.23.1"},
 }
 
 // Source: https://github.com/bazelbuild/bazel/blob/9.0.0/src/MODULE.tools
@@ -268,6 +269,7 @@ var bazel901Deps = []ToolDep{
 }
 
 // Source: https://github.com/bazelbuild/bazel/blob/9.1.0/src/MODULE.tools
+// (also used for 9.1.1 and 9.2.0)
 var bazel910Deps = []ToolDep{
 	{"rules_license", "1.0.0"},
 	{"buildozer", "8.5.1"},
@@ -280,6 +282,25 @@ var bazel910Deps = []ToolDep{
 	{"rules_python", "1.7.0"},
 	{"rules_shell", "0.6.1"},
 	{"apple_support", "1.24.2"},
+	{"rules_apple", "4.1.0"},
+	{"rules_swift", "3.1.2"},
+	{"abseil-cpp", "20250814.1"},
+}
+
+// Source: https://github.com/bazelbuild/bazel/blob/9.3.0/src/MODULE.tools
+// (also verified for 9.3.1, 9.3.2, 9.3.3, 9.4.0)
+var bazel930Deps = []ToolDep{
+	{"rules_license", "1.0.0"},
+	{"buildozer", "8.5.1"},
+	{"platforms", "1.0.0"},
+	{"zlib", "1.3.1.bcr.5"},
+	{"bazel_features", "1.42.1"},
+	{"protobuf", "33.4"},
+	{"rules_java", "9.1.0"},
+	{"rules_cc", "0.2.17"},
+	{"rules_python", "1.7.0"},
+	{"rules_shell", "0.6.1"},
+	{"apple_support", "2.5.2"},
 	{"rules_apple", "4.1.0"},
 	{"rules_swift", "3.1.2"},
 	{"abseil-cpp", "20250814.1"},
@@ -305,6 +326,8 @@ var stableBazelVersions = []string{
 	"7.6.2",
 	"7.7.0",
 	"7.7.1",
+	"7.7.2",
+	"7.7.3",
 	"8.0.0",
 	"8.0.1",
 	"8.1.0",
@@ -319,10 +342,22 @@ var stableBazelVersions = []string{
 	"8.5.0",
 	"8.5.1",
 	"8.6.0",
+	"8.7.0",
+	"8.8.0",
+	"8.8.1",
+	"8.8.2",
+	"8.9.0",
 	"9.0.0",
 	"9.0.1",
 	"9.0.2",
 	"9.1.0",
+	"9.1.1",
+	"9.2.0",
+	"9.3.0",
+	"9.3.1",
+	"9.3.2",
+	"9.3.3",
+	"9.4.0",
 }
 
 // bazelConfigs maps Bazel versions to their MODULE.tools dependencies.
@@ -350,6 +385,8 @@ var bazelConfigs = map[string]VersionConfig{
 	"7.6.2": {BazelVersion: "7.6.2", Deps: bazel762Deps},
 	"7.7.0": {BazelVersion: "7.7.0", Deps: bazel762Deps},
 	"7.7.1": {BazelVersion: "7.7.1", Deps: bazel762Deps},
+	"7.7.2": {BazelVersion: "7.7.2", Deps: bazel762Deps},
+	"7.7.3": {BazelVersion: "7.7.3", Deps: bazel762Deps},
 	"8.0.0": {BazelVersion: "8.0.0", Deps: bazel800Deps},
 	"8.0.1": {BazelVersion: "8.0.1", Deps: bazel800Deps},
 	"8.1.0": {BazelVersion: "8.1.0", Deps: bazel810Deps},
@@ -364,10 +401,22 @@ var bazelConfigs = map[string]VersionConfig{
 	"8.5.0": {BazelVersion: "8.5.0", Deps: bazel842Deps},
 	"8.5.1": {BazelVersion: "8.5.1", Deps: bazel842Deps},
 	"8.6.0": {BazelVersion: "8.6.0", Deps: bazel842Deps},
+	"8.7.0": {BazelVersion: "8.7.0", Deps: bazel842Deps},
+	"8.8.0": {BazelVersion: "8.8.0", Deps: bazel842Deps},
+	"8.8.1": {BazelVersion: "8.8.1", Deps: bazel842Deps},
+	"8.8.2": {BazelVersion: "8.8.2", Deps: bazel842Deps},
+	"8.9.0": {BazelVersion: "8.9.0", Deps: bazel842Deps},
 	"9.0.0": {BazelVersion: "9.0.0", Deps: bazel900Deps},
 	"9.0.1": {BazelVersion: "9.0.1", Deps: bazel901Deps},
 	"9.0.2": {BazelVersion: "9.0.2", Deps: bazel901Deps},
 	"9.1.0": {BazelVersion: "9.1.0", Deps: bazel910Deps},
+	"9.1.1": {BazelVersion: "9.1.1", Deps: bazel910Deps},
+	"9.2.0": {BazelVersion: "9.2.0", Deps: bazel910Deps},
+	"9.3.0": {BazelVersion: "9.3.0", Deps: bazel930Deps},
+	"9.3.1": {BazelVersion: "9.3.1", Deps: bazel930Deps},
+	"9.3.2": {BazelVersion: "9.3.2", Deps: bazel930Deps},
+	"9.3.3": {BazelVersion: "9.3.3", Deps: bazel930Deps},
+	"9.4.0": {BazelVersion: "9.4.0", Deps: bazel930Deps},
 }
 
 // GetConfig returns the MODULE.tools configuration for a Bazel version.
@@ -400,6 +449,27 @@ func LookupDeps(ver string) []ToolDep {
 		return nil
 	}
 	return GetDeps(closestVersion)
+}
+
+// IsNodepDependency reports whether MODULE.tools declared the named
+// dependency with repo_name = None at the matching release. Such a
+// requirement participates in version selection only when the module name
+// is already reachable; it is not an edge in the visible graph.
+// Sources: https://github.com/bazelbuild/bazel/blob/8.4.2/src/MODULE.tools
+// https://github.com/bazelbuild/bazel/blob/9.0.0/src/MODULE.tools
+func IsNodepDependency(ver, name string) bool {
+	closest := ClosestVersion(ver)
+	if closest == "" {
+		return false
+	}
+	if version.Compare(closest, "9.0.0") >= 0 {
+		switch name {
+		case "bazel_features", "rules_apple", "rules_swift", "abseil-cpp":
+			return true
+		}
+		return false
+	}
+	return version.Compare(closest, "8.4.2") >= 0 && name == "apple_support"
 }
 
 // SetToolDep replaces a dependency with the same name while preserving its

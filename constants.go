@@ -46,6 +46,7 @@ const maxIntegerTokenLen = 64
 // The arguments of include() are left alone: Bazel's syntax check wants a
 // string literal label and True or False there, and a name is neither.
 func resolveTopLevelConstants(f *build.File) {
+	normalizeTopLevelCalls(f)
 	if hasStatementBazelRejects(f) {
 		return
 	}

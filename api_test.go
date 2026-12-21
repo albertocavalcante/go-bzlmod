@@ -456,8 +456,8 @@ bazel_dep(name = "right", version = "1.0.0")`
 	if left == nil || right == nil {
 		t.Fatalf("expected left and right nodes in graph")
 	}
-	if len(left.Dependencies) != 1 || left.Dependencies[0].String() != "shared@2.0.0" {
-		t.Fatalf("left deps = %v, want [shared@2.0.0]", left.Dependencies)
+	if !slices.Equal(left.Dependencies, []graph.ModuleKey{{Name: "shared", Version: "2.0.0"}, {Name: "shared", Version: "1.0.0"}}) {
+		t.Fatalf("left deps = %v, want both selected and originally requested shared versions", left.Dependencies)
 	}
 	if len(right.Dependencies) != 1 || right.Dependencies[0].String() != "shared@2.0.0" {
 		t.Fatalf("right deps = %v, want [shared@2.0.0]", right.Dependencies)

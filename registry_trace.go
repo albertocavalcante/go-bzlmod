@@ -230,6 +230,9 @@ func enrichResolutionList(ctx context.Context, reg Registry, opts ResolutionOpti
 
 	for i := range list.Modules {
 		module := &list.Modules[i]
+		if module.Unused {
+			continue
+		}
 
 		if override, ok := overridesByModule[module.Name]; ok {
 			if isNonRegistryOverride(override) {

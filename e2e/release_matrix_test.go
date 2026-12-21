@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	releaseMatrixEnv        = "GO_BZLMOD_E2E_RELEASE_MATRIX"
-	releaseMatrixRefreshEnv = "GO_BZLMOD_E2E_RELEASE_MATRIX_REFRESH"
-	releaseMatrixLiveEnv    = "GO_BZLMOD_E2E_RELEASE_MATRIX_LIVE"
-	releaseMatrixFixtureEnv = "GO_BZLMOD_E2E_RELEASE_MATRIX_FIXTURE"
-	releaseMatrixModeEnv    = "GO_BZLMOD_E2E_RELEASE_MATRIX_MODE"
-	releaseMatrixVersionEnv = "GO_BZLMOD_E2E_RELEASE_MATRIX_VERSION"
+	releaseMatrixEnv         = "GO_BZLMOD_E2E_RELEASE_MATRIX"
+	releaseMatrixRefreshEnv  = "GO_BZLMOD_E2E_RELEASE_MATRIX_REFRESH"
+	releaseMatrixLiveEnv     = "GO_BZLMOD_E2E_RELEASE_MATRIX_LIVE"
+	releaseMatrixFixtureEnv  = "GO_BZLMOD_E2E_RELEASE_MATRIX_FIXTURE"
+	releaseMatrixModeEnv     = "GO_BZLMOD_E2E_RELEASE_MATRIX_MODE"
+	releaseMatrixVersionEnv  = "GO_BZLMOD_E2E_RELEASE_MATRIX_VERSION"
+	releaseMatrixRegistryEnv = "GO_BZLMOD_E2E_RELEASE_MATRIX_REGISTRY"
 )
 
 type releaseMatrixFixture struct {
@@ -36,6 +37,29 @@ type releaseMatrixMode struct {
 	bazelArgs             []string
 	includeBuiltinModules bool
 	includeUnusedModules  bool
+}
+
+// The saved matrix covers these historical tags. MODULE.tools configuration
+// may support newer versions without requiring unverified historical goldens.
+var savedReleaseMatrixVersions = []string{
+	"6.6.0",
+	"7.0.0", "7.0.1", "7.1.0", "7.1.1", "7.1.2", "7.2.0", "7.2.1",
+	"7.3.0", "7.3.1", "7.3.2", "7.4.0", "7.4.1", "7.5.0", "7.6.0",
+	"7.6.1", "7.6.2", "7.7.0", "7.7.1",
+	"8.0.0", "8.0.1", "8.1.0", "8.1.1", "8.2.0", "8.2.1", "8.3.0",
+	"8.3.1", "8.4.0", "8.4.1", "8.4.2", "8.5.0", "8.5.1", "8.6.0",
+	"9.0.0", "9.0.1", "9.0.2", "9.1.0",
+}
+
+func liveReleaseMatrix() bool {
+	return os.Getenv(releaseMatrixLiveEnv) != "" || os.Getenv(releaseMatrixRefreshEnv) != ""
+}
+
+func releaseMatrixVersions() []string {
+	if selected := selectedVersionName(); selected != "" && liveReleaseMatrix() && slices.Contains(bazeltools.SupportedVersions(), selected) {
+		return []string{selected}
+	}
+	return savedReleaseMatrixVersions
 }
 
 func requireReleaseMatrixEnabled(t *testing.T) {
@@ -62,7 +86,7 @@ func requireReleaseMatrixEnabled(t *testing.T) {
 	}{
 		{"fixture", selectedFixtureName(), fixtureNames},
 		{"mode", selectedModeName(), modeNames},
-		{"version", selectedVersionName(), bazeltools.SupportedVersions()},
+		{"version", selectedVersionName(), releaseMatrixVersions()},
 	} {
 		if filter.value != "" && !slices.Contains(filter.allowed, filter.value) {
 			t.Fatalf("unknown release matrix %s filter: %q", filter.name, filter.value)
@@ -115,10 +139,7 @@ func readFixtureModule(t *testing.T, fixture releaseMatrixFixture) string {
 func createVersionedWorkspace(t *testing.T, moduleContent, bazelVersion string) string {
 	t.Helper()
 
-	tmpDir, err := os.MkdirTemp("", "bazel-release-matrix-*")
-	if err != nil {
-		t.Fatalf("failed to create temp directory: %v", err)
-	}
+	tmpDir := t.TempDir()
 
 	write := func(name, content string) {
 		t.Helper()
@@ -148,13 +169,20 @@ func bazelBinaryPath(t *testing.T) string {
 	return ""
 }
 
-func runBazelModGraphJSON(t *testing.T, workspaceDir, bazelVersion string, args ...string) *graphpkg.BazelModGraph {
+func runBazelModGraphJSON(t *testing.T, workspaceDir, bazelVersion, registryURL string, args ...string) *graphpkg.BazelModGraph {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
-	cmdArgs := append([]string{"mod", "graph", "--output=json", "--registry=" + releaseMatrixRegistry()}, args...)
+	// Each live comparison owns its JVM and its disposable Bazel state.
+	cmdArgs := append([]string{
+		"--batch",
+		"--ignore_all_rc_files",
+		"--host_jvm_args=-Xmx1g",
+		"--output_user_root=" + t.TempDir(),
+		"mod", "graph", "--output=json", "--cycles", "--registry=" + registryURL,
+	}, args...)
 	cmd := exec.CommandContext(ctx, bazelBinaryPath(t), cmdArgs...)
 	cmd.Dir = workspaceDir
 	cmd.Env = append(os.Environ(), "USE_BAZEL_VERSION="+bazelVersion)
@@ -179,7 +207,7 @@ func goldenPath(fixtureName, modeName, bazelVersion string) string {
 	return filepath.Join("testdata", "goldens", fixtureName, modeName, bazelVersion+".json")
 }
 
-func loadOrRefreshGoldenGraph(t *testing.T, fixture releaseMatrixFixture, mode releaseMatrixMode, bazelVersion string) *graphpkg.BazelModGraph {
+func loadOrRefreshGoldenGraph(t *testing.T, fixture releaseMatrixFixture, mode releaseMatrixMode, bazelVersion, registryURL string) *graphpkg.BazelModGraph {
 	t.Helper()
 
 	path := goldenPath(fixture.name, mode.name, bazelVersion)
@@ -188,9 +216,7 @@ func loadOrRefreshGoldenGraph(t *testing.T, fixture releaseMatrixFixture, mode r
 
 	if refresh || live {
 		workspaceDir := createVersionedWorkspace(t, readFixtureModule(t, fixture), bazelVersion)
-		defer os.RemoveAll(workspaceDir)
-
-		graph := runBazelModGraphJSON(t, workspaceDir, bazelVersion, mode.bazelArgs...)
+		graph := runBazelModGraphJSON(t, workspaceDir, bazelVersion, registryURL, mode.bazelArgs...)
 		if refresh {
 			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 				t.Fatalf("failed to create golden directory for %s: %v", path, err)
@@ -244,21 +270,13 @@ func flattenVisibleModules(g *graphpkg.BazelModGraph) []string {
 	return result
 }
 
-func releaseMatrixRegistry() string {
-	registryURL := os.Getenv("GO_BZLMOD_E2E_RELEASE_MATRIX_REGISTRY")
-	if registryURL == "" {
-		registryURL = gobzlmod.DefaultRegistry
-	}
-	return registryURL
-}
-
-func flattenVisibleLibraryModules(t *testing.T, fixture releaseMatrixFixture, mode releaseMatrixMode, bazelVersion string) ([]string, error) {
+func resolveMatrixLibrary(t *testing.T, fixture releaseMatrixFixture, mode releaseMatrixMode, bazelVersion, registryURL string) (*gobzlmod.ResolutionList, error) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	opts := gobzlmod.ResolutionOptions{
-		Registries:            []string{releaseMatrixRegistry()},
+		Registries:            []string{registryURL},
 		BazelVersion:          bazelVersion,
 		IncludeBuiltinModules: mode.includeBuiltinModules,
 		IncludeUnusedModules:  mode.includeUnusedModules,
@@ -267,7 +285,10 @@ func flattenVisibleLibraryModules(t *testing.T, fixture releaseMatrixFixture, mo
 	if err != nil {
 		return nil, fmt.Errorf("library resolution failed for %s/%s: %v", bazelVersion, mode.name, err)
 	}
+	return resolution, nil
+}
 
+func flattenVisibleLibraryModules(resolution *gobzlmod.ResolutionList) []string {
 	result := make([]string, 0, len(resolution.Modules))
 	for _, module := range resolution.Modules {
 		version := module.Version
@@ -277,7 +298,137 @@ func flattenVisibleLibraryModules(t *testing.T, fixture releaseMatrixFixture, mo
 		result = append(result, fmt.Sprintf("%s@%s", module.Name, version))
 	}
 	slices.Sort(result)
-	return result, nil
+	return result
+}
+
+type bazelEdgeProjection struct {
+	edges        []string
+	ancestors    map[string]bool
+	unusedLeaves map[string]bool
+}
+
+// Flatten direct edges independent of Bazel's DFS expansion order. A cycle
+// closes a direct edge; indirect dependencies represent paths through hidden
+// modules, so their shortcut is excluded. Ancestor pairs and displayed leaves
+// record the omissions made by historical cycle-disabled output.
+func flattenBazelEdges(g *graphpkg.BazelModGraph) bazelEdgeProjection {
+	seen := make(map[string]struct{})
+	projection := bazelEdgeProjection{
+		ancestors:    make(map[string]bool),
+		unusedLeaves: make(map[string]bool),
+	}
+	var walk func(string, []string, []graphpkg.BazelDependency, []graphpkg.BazelDependency, []graphpkg.BazelDependency)
+	walk = func(parent string, ancestors []string, deps, cycles, indirect []graphpkg.BazelDependency) {
+		visit := func(dep graphpkg.BazelDependency) {
+			if dep.Unexpanded {
+				return
+			}
+			for _, ancestor := range ancestors {
+				projection.ancestors[dep.Key+" -> "+ancestor] = true
+			}
+			if len(dep.Dependencies)+len(dep.Cycles)+len(dep.IndirectDependencies) == 0 {
+				projection.unusedLeaves[dep.Key] = true
+			}
+			walk(dep.Key, append(ancestors, dep.Key), dep.Dependencies, dep.Cycles, dep.IndirectDependencies)
+		}
+		for _, group := range [][]graphpkg.BazelDependency{deps, cycles} {
+			for _, dep := range group {
+				seen[parent+" -> "+dep.Key] = struct{}{}
+				visit(dep)
+			}
+		}
+		for _, dep := range indirect {
+			visit(dep)
+		}
+	}
+	walk("<root>", []string{"<root>"}, g.Dependencies, g.Cycles, g.IndirectDependencies)
+	projection.edges = make([]string, 0, len(seen))
+	for edge := range seen {
+		projection.edges = append(projection.edges, edge)
+	}
+	slices.Sort(projection.edges)
+	return projection
+}
+
+// These historical saved graphs explicitly contain cycle edges. Earlier
+// Bazel releases defaulted to --cycles=false; live runs always set --cycles
+// explicitly. See Bazel 7.1.0 ModOptions and ModExecutor.
+func savedMatrixShowsCycles(version string) bool {
+	switch version {
+	case "7.7.0", "7.7.1", "8.5.0", "8.5.1", "8.6.0", "9.0.0", "9.0.1", "9.0.2", "9.1.0":
+		return true
+	default:
+		return false
+	}
+}
+
+func legacyExtraEdges(projection bazelEdgeProjection, extra []string, resolution *gobzlmod.ResolutionList) (unexpected []string, cycles, unusedLeaves int) {
+	unused := make(map[string]bool)
+	for _, module := range resolution.Modules {
+		if module.Unused {
+			key := graphpkg.ModuleKey{Name: module.Name, Version: module.Version}
+			unused[key.String()] = true
+		}
+	}
+	for _, edge := range extra {
+		source, _, _ := strings.Cut(edge, " -> ")
+		switch {
+		case projection.ancestors[edge]:
+			cycles++
+		case projection.unusedLeaves[source] && unused[source]:
+			unusedLeaves++
+		default:
+			unexpected = append(unexpected, edge)
+		}
+	}
+	return
+}
+
+func validateMatrixGraph(t *testing.T, resolution *gobzlmod.ResolutionList) {
+	t.Helper()
+	g := resolution.Graph
+	if g == nil || g.Modules[g.Root] == nil {
+		t.Fatal("library resolution did not produce a rooted graph")
+	}
+	nodes := make([]string, 0, len(g.Modules)-1)
+	for key, node := range g.Modules {
+		if node == nil || node.Key != key {
+			t.Fatalf("invalid library graph node %s", key.String())
+		}
+		if key != g.Root {
+			nodes = append(nodes, key.String())
+		}
+		for _, dep := range node.Dependencies {
+			if g.Modules[dep] == nil {
+				t.Fatalf("library graph contains dangling edge %s -> %s", key.String(), dep.String())
+			}
+		}
+	}
+	slices.Sort(nodes)
+	if !slices.Equal(nodes, flattenVisibleLibraryModules(resolution)) {
+		t.Fatal("library module list and visible graph nodes disagree")
+	}
+}
+
+func flattenLibraryEdges(g *graphpkg.Graph) []string {
+	keyString := func(key graphpkg.ModuleKey) string {
+		if key == g.Root {
+			return "<root>"
+		}
+		return key.String()
+	}
+	seen := make(map[string]struct{})
+	for key, node := range g.Modules {
+		for _, dep := range node.Dependencies {
+			seen[keyString(key)+" -> "+keyString(dep)] = struct{}{}
+		}
+	}
+	result := make([]string, 0, len(seen))
+	for edge := range seen {
+		result = append(result, edge)
+	}
+	slices.Sort(result)
+	return result
 }
 
 func compareVisibleModules(t *testing.T, fixtureName, modeName, bazelVersion string, want, got []string) {
@@ -312,6 +463,7 @@ func diffStrings(left, right []string) []string {
 
 func TestE2E_BazelReleaseMatrix_VisibleGraphParity(t *testing.T) {
 	requireReleaseMatrixEnabled(t)
+	registryURL := releaseMatrixRegistry(t)
 
 	for _, fixture := range releaseMatrixFixtures() {
 		fixture := fixture
@@ -325,23 +477,87 @@ func TestE2E_BazelReleaseMatrix_VisibleGraphParity(t *testing.T) {
 					continue
 				}
 				t.Run(mode.name, func(t *testing.T) {
-					for _, bazelVersion := range bazeltools.SupportedVersions() {
+					for _, bazelVersion := range releaseMatrixVersions() {
 						bazelVersion := bazelVersion
 						if selected := selectedVersionName(); selected != "" && bazelVersion != selected {
 							continue
 						}
 						t.Run(bazelVersion, func(t *testing.T) {
-							golden := loadOrRefreshGoldenGraph(t, fixture, mode, bazelVersion)
+							golden := loadOrRefreshGoldenGraph(t, fixture, mode, bazelVersion, registryURL)
 							want := flattenVisibleModules(golden)
-							got, err := flattenVisibleLibraryModules(t, fixture, mode, bazelVersion)
+							resolution, err := resolveMatrixLibrary(t, fixture, mode, bazelVersion, registryURL)
 							if err != nil {
 								t.Fatalf("library resolution failed: %v", err)
 							}
-							compareVisibleModules(t, fixture.name, mode.name, bazelVersion, want, got)
+							compareVisibleModules(t, fixture.name, mode.name, bazelVersion, want, flattenVisibleLibraryModules(resolution))
+							validateMatrixGraph(t, resolution)
+							projection := flattenBazelEdges(golden)
+							gotEdges := flattenLibraryEdges(resolution.Graph)
+							missing := diffStrings(projection.edges, gotEdges)
+							extra := diffStrings(gotEdges, projection.edges)
+							if !liveReleaseMatrix() && !savedMatrixShowsCycles(bazelVersion) {
+								var cycles, unusedLeaves int
+								extra, cycles, unusedLeaves = legacyExtraEdges(projection, extra, resolution)
+								if cycles+unusedLeaves > 0 {
+									t.Logf("legacy display omits %d ancestor cycle edges and %d unused leaf edges", cycles, unusedLeaves)
+								}
+							}
+							if len(missing)+len(extra) != 0 {
+								t.Fatalf("direct edge mismatch\nbazel-only: %v\nlibrary-only: %v", missing, extra)
+							}
 						})
 					}
 				})
 			}
 		})
+	}
+}
+
+func TestReleaseMatrixSavedCoverage(t *testing.T) {
+	for _, fixture := range releaseMatrixFixtures() {
+		for _, mode := range releaseMatrixModes() {
+			paths, err := filepath.Glob(filepath.Join("testdata", "goldens", fixture.name, mode.name, "*.json"))
+			if err != nil || len(paths) != len(savedReleaseMatrixVersions) {
+				t.Errorf("%s/%s: saved graph inventory contains %d files, want %d (%v)", fixture.name, mode.name, len(paths), len(savedReleaseMatrixVersions), err)
+			}
+			for _, version := range savedReleaseMatrixVersions {
+				if !slices.Contains(bazeltools.SupportedVersions(), version) {
+					t.Errorf("missing MODULE.tools configuration for saved release %s", version)
+				}
+				path := goldenPath(fixture.name, mode.name, version)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				var graph graphpkg.BazelModGraph
+				if err := json.Unmarshal(data, &graph); err != nil || graph.Key != "<root>" {
+					t.Errorf("invalid saved graph %s: %v", path, err)
+				}
+			}
+		}
+	}
+}
+
+func TestLegacyEdgeProjection(t *testing.T) {
+	projection := flattenBazelEdges(&graphpkg.BazelModGraph{
+		Key: "<root>",
+		Dependencies: []graphpkg.BazelDependency{
+			{Key: "a@1", Dependencies: []graphpkg.BazelDependency{
+				{Key: "b@1"},
+				{Key: "discarded@1"},
+			}},
+		},
+	})
+	resolution := &gobzlmod.ResolutionList{Modules: []gobzlmod.ModuleToResolve{
+		{Name: "discarded", Version: "1", Unused: true},
+	}}
+	got, cycles, leaves := legacyExtraEdges(projection, []string{
+		"b@1 -> a@1",
+		"discarded@1 -> unrelated@1",
+		"b@1 -> unrelated@1",
+	}, resolution)
+	if !slices.Equal(got, []string{"b@1 -> unrelated@1"}) || cycles != 1 || leaves != 1 {
+		t.Fatalf("unexpected %v, cycles %d, leaves %d", got, cycles, leaves)
 	}
 }

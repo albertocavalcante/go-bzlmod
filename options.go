@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/albertocavalcante/go-bzlmod/registry"
+	"github.com/albertocavalcante/go-bzlmod/selection/version"
 )
 
 // Option configures resolution behavior.
@@ -38,7 +42,9 @@ func WithYankedCheck(check bool) Option {
 	return func(o *ResolutionOptions) error { o.CheckYanked = check; return nil }
 }
 
-// WithAllowedYankedVersions whitelists specific yanked versions.
+// WithAllowedYankedVersions whitelists specific yanked versions. Each argument
+// accepts a comma-separated list of module@version coordinates or "all", as
+// Bazel's --allow_yanked_versions flag does.
 func WithAllowedYankedVersions(versions ...string) Option {
 	return func(o *ResolutionOptions) error {
 		o.AllowYankedVersions = append(o.AllowYankedVersions, versions...)
@@ -95,8 +101,8 @@ func WithIncludeBuiltinModules(include bool) Option {
 	return func(o *ResolutionOptions) error { o.IncludeBuiltinModules = include; return nil }
 }
 
-// WithIncludeUnusedModules exposes modules from the unpruned post-selection
-// graph, mirroring `bazel mod graph --include_unused`.
+// WithIncludeUnusedModules exposes the reachable union of original and selected
+// dependencies, mirroring `bazel mod graph --include_unused`.
 func WithIncludeUnusedModules(include bool) Option {
 	return func(o *ResolutionOptions) error { o.IncludeUnusedModules = include; return nil }
 }
@@ -201,10 +207,45 @@ func validateOptions(opts *ResolutionOptions) error {
 			return err
 		}
 	}
+	allowed, err := normalizeAllowedYankedVersions(opts.AllowYankedVersions)
+	if err != nil {
+		return err
+	}
+	opts.AllowYankedVersions = allowed
 	if opts.Timeout < 0 {
 		return errors.New("timeout must be positive")
 	}
 	return nil
+}
+
+// normalizeAllowedYankedVersions follows Bazel's YankedVersionsUtil: split
+// repeated flags at commas, ignore empty entries, stop at "all", and parse
+// module coordinates before comparing against selected versions.
+func normalizeAllowedYankedVersions(flags []string) ([]string, error) {
+	var allowed []string
+	for _, flag := range flags {
+		for item := range strings.SplitSeq(flag, ",") {
+			if item == "all" {
+				return []string{"all"}, nil
+			}
+			if item == "" {
+				continue
+			}
+			name, rawVersion, ok := strings.Cut(item, "@")
+			if !ok {
+				return nil, fmt.Errorf("invalid allowed yanked version %q: expected module@version", item)
+			}
+			if err := registry.ValidateModuleName(name); err != nil {
+				return nil, fmt.Errorf("invalid allowed yanked version %q: %w", item, err)
+			}
+			parsed, err := version.Parse(rawVersion)
+			if err != nil {
+				return nil, fmt.Errorf("invalid allowed yanked version %q: %w", item, err)
+			}
+			allowed = append(allowed, name+"@"+parsed.Normalized)
+		}
+	}
+	return allowed, nil
 }
 
 // applyOptions applies functional options to a ResolutionOptions and validates.

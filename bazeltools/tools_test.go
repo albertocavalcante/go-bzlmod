@@ -303,6 +303,8 @@ func TestSupportedVersions_ContainsKnownVersions(t *testing.T) {
 		"7.6.2",
 		"7.7.0",
 		"7.7.1",
+		"7.7.2",
+		"7.7.3",
 		"8.0.0",
 		"8.0.1",
 		"8.1.0",
@@ -317,10 +319,22 @@ func TestSupportedVersions_ContainsKnownVersions(t *testing.T) {
 		"8.5.0",
 		"8.5.1",
 		"8.6.0",
+		"8.7.0",
+		"8.8.0",
+		"8.8.1",
+		"8.8.2",
+		"8.9.0",
 		"9.0.0",
 		"9.0.1",
 		"9.0.2",
 		"9.1.0",
+		"9.1.1",
+		"9.2.0",
+		"9.3.0",
+		"9.3.1",
+		"9.3.2",
+		"9.3.3",
+		"9.4.0",
 	}
 
 	if got := SupportedVersions(); !slices.Equal(got, want) {
@@ -371,11 +385,11 @@ func TestClosestVersion_MajorFallback(t *testing.T) {
 		input    string
 		expected string
 	}{
-		{"7.8.0", "7.7.1"},  // No 7.8.0, fallback to highest known 7.x release
-		{"7.99.0", "7.7.1"}, // No 7.99.0, fallback to highest known 7.x release
-		{"8.7.0", "8.6.0"},  // No 8.7.0 stable release yet
-		{"9.2.0", "9.1.0"},  // No 9.2.0, fallback to highest known 9.x release
-		{"9.99.0", "9.1.0"}, // No 9.99.0, fallback to highest known 9.x release
+		{"7.8.0", "7.7.3"},  // No 7.8.0, fallback to highest known 7.x release
+		{"7.99.0", "7.7.3"}, // No 7.99.0, fallback to highest known 7.x release
+		{"8.10.0", "8.9.0"}, // No 8.10.0, fallback to highest known 8.x release
+		{"9.5.0", "9.4.0"},  // No 9.5.0, fallback to highest known 9.x release
+		{"9.99.0", "9.4.0"}, // No 9.99.0, fallback to highest known 9.x release
 	}
 
 	for _, tc := range testCases {
@@ -651,5 +665,56 @@ func TestConcurrentAccess(t *testing.T) {
 	// Wait for all goroutines
 	for range 100 {
 		<-done
+	}
+}
+
+func TestNodepToolDependencies(t *testing.T) {
+	for _, tc := range []struct {
+		ver  string
+		name string
+		want bool
+	}{
+		{"8.4.1", "apple_support", false},
+		{"8.4.2", "apple_support", true},
+		{"8.6.0", "apple_support", true},
+		{"9.0.0", "apple_support", false},
+		{"9.0.0", "bazel_features", true},
+		{"9.0.0", "rules_apple", true},
+		{"9.1.0", "rules_swift", true},
+		{"9.1.0", "abseil-cpp", true},
+		{"9.1.0", "rules_cc", false},
+		{"10.0.0-head", "bazel_features", false},
+	} {
+		if got := IsNodepDependency(tc.ver, tc.name); got != tc.want {
+			t.Errorf("IsNodepDependency(%q, %q)=%v, want %v", tc.ver, tc.name, got, tc.want)
+		}
+	}
+	if !slices.Contains(GetDeps("8.4.2"), ToolDep{Name: "apple_support", Version: "1.23.1"}) {
+		t.Fatal("missing apple_support nodep requirement from Bazel 8.4.2 MODULE.tools")
+	}
+}
+
+// Source: https://github.com/bazelbuild/bazel/blob/9.4.0/src/MODULE.tools
+func TestGetDeps_Bazel940MatchesUpstream(t *testing.T) {
+	want := []ToolDep{
+		{"rules_license", "1.0.0"},
+		{"buildozer", "8.5.1"},
+		{"platforms", "1.0.0"},
+		{"zlib", "1.3.1.bcr.5"},
+		{"bazel_features", "1.42.1"},
+		{"protobuf", "33.4"},
+		{"rules_java", "9.1.0"},
+		{"rules_cc", "0.2.17"},
+		{"rules_python", "1.7.0"},
+		{"rules_shell", "0.6.1"},
+		{"apple_support", "2.5.2"},
+		{"rules_apple", "4.1.0"},
+		{"rules_swift", "3.1.2"},
+		{"abseil-cpp", "20250814.1"},
+	}
+	for _, tag := range []string{"9.3.0", "9.3.1", "9.3.2", "9.3.3", "9.4.0"} {
+		if got := GetDeps(tag); !slices.Equal(got, want) {
+			t.Errorf("GetDeps(%q) = %v, want %v", tag, got, want)
+		}
 	}
 }

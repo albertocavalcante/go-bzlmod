@@ -99,6 +99,14 @@ func TestResolveGraphDistinguishesProdAndDevVersions(t *testing.T) {
 			t.Errorf("module %+v, node %+v: want dev=%v and request=%s", m, node, wantDev, m.Version)
 		}
 	}
+	wantAliases := map[string]graph.ModuleKey{
+		"alpha_prod": {Name: "alpha", Version: "1.0"},
+		"alpha_dev":  {Name: "alpha", Version: "2.0"},
+	}
+	if got := result.Graph.Get(rootKey).RepositoryAliases; !reflect.DeepEqual(got, wantAliases) {
+		t.Fatalf("root repository aliases = %v, want %v", got, wantAliases)
+	}
+
 	if len(result.Modules) != 2 {
 		t.Fatalf("modules = %+v, want both versions", result.Modules)
 	}

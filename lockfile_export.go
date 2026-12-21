@@ -27,11 +27,13 @@ func (r *ResolutionList) ToLockfile() *lockpkg.Lockfile {
 	remote := maps.Clone(r.RegistryFileHashes)
 	maps.DeleteFunc(remote, func(url string, _ *string) bool { return strings.HasPrefix(url, "file:") })
 	lf = lockpkg.FromRegistryFileHashes(remote)
-	for _, module := range r.Modules {
-		if !module.Yanked || !module.YankAllowed {
-			continue
+	for _, modules := range [][]ModuleToResolve{r.Modules, r.hiddenAllowedYanked} {
+		for _, module := range modules {
+			if !module.Yanked || !module.YankAllowed {
+				continue
+			}
+			lf.AllowYankedVersion(lockpkg.ModuleKey{Name: module.Name, Version: module.Version}, module.YankReason)
 		}
-		lf.AllowYankedVersion(lockpkg.ModuleKey{Name: module.Name, Version: module.Version}, module.YankReason)
 	}
 
 	return lf
