@@ -83,4 +83,5 @@ benchmark to the parent implementation, limiting it to 8 and 14 choices.
 The historical extraction and parity plans are retained for context; their old package maps,
 coverage counts and multiple-resolver descriptions are not current contracts. Exact PR review SHAs,
 findings and hosted check state belong in each PR. A failed/unavailable CI check blocks merging;
-native test evidence does not turn a failed SonarCloud check into a pass.
+native test evidence cannot substitute for an enabled SonarCloud analysis. SonarCloud is currently
+paused while the subscription is inactive; its CI job reports that status explicitly.

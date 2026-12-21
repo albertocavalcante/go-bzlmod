@@ -52,6 +52,10 @@ corpus, or the opt-in release matrix; use the explicit commands above and in the
 README for those suites. Go verifies downloaded module and tool dependencies
 against the committed go.sum files and the Go checksum database.
 
+SonarCloud analysis is currently paused. Its CI job reports a notice, and coverage remains part of
+the normal test run. Set the repository Actions variable `SONAR_ENABLED=true` and provide a valid
+`SONAR_TOKEN` secret to resume analysis.
+
 CI also runs the full live E2E suite with a checksum-verified Bazel 7.0.0 binary.
 To reproduce it on Linux x86_64 or macOS arm64:
 
