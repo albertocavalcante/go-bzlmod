@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/albertocavalcante/go-bzlmod/registry"
-	"github.com/albertocavalcante/go-bzlmod/selection/version"
+	bzlversion "github.com/albertocavalcante/go-bzlmod/selection/version"
 )
 
 // Option configures resolution behavior.
@@ -238,7 +238,7 @@ func normalizeAllowedYankedVersions(flags []string) ([]string, error) {
 			if err := registry.ValidateModuleName(name); err != nil {
 				return nil, fmt.Errorf("invalid allowed yanked version %q: %w", item, err)
 			}
-			parsed, err := version.Parse(rawVersion)
+			parsed, err := bzlversion.Parse(rawVersion)
 			if err != nil {
 				return nil, fmt.Errorf("invalid allowed yanked version %q: %w", item, err)
 			}

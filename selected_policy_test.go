@@ -118,3 +118,20 @@ func TestMalformedYankedMetadataLeavesStatusUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistryTargetMalformedYankedMetadataWarns(t *testing.T) {
+	files := map[string]string{
+		"/modules/alpha/1/MODULE.bazel": discoveryModule("alpha", "1"),
+		"/modules/alpha/metadata.json":  `{"versions":["1"],"yanked_versions":{"bad/version":"bad"}}`,
+	}
+	list, err := Resolve(context.Background(), RegistrySource{Name: "alpha", Version: "1"},
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)),
+		WithYankedCheck(true), WithYankedBehavior(YankedVersionError))
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := list.Module("alpha")
+	if module == nil || module.MetadataError == "" || len(list.Warnings) == 0 {
+		t.Fatalf("target = %+v, warnings = %v, want unreadable-metadata warning", module, list.Warnings)
+	}
+}

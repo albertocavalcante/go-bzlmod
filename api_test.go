@@ -320,6 +320,8 @@ func TestResolve_Bazel821UsesBazel820ModuleToolsSnapshot(t *testing.T) {
 		switch r.URL.Path {
 		case "/modules/buildozer/7.1.2/MODULE.bazel":
 			fmt.Fprint(w, `module(name = "buildozer", version = "7.1.2")`)
+		case "/modules/platforms/0.0.7/MODULE.bazel":
+			fmt.Fprint(w, `module(name = "platforms", version = "0.0.7")`)
 		case "/modules/platforms/0.0.10/MODULE.bazel":
 			fmt.Fprint(w, `module(name = "platforms", version = "0.0.10")`)
 		case "/modules/zlib/1.3.1.bcr.3/MODULE.bazel":
@@ -364,6 +366,9 @@ func TestResolve_Bazel821UsesBazel820ModuleToolsSnapshot(t *testing.T) {
 	gotRequests := append([]string(nil), requests...)
 	requestsMu.Unlock()
 
+	if !slices.Contains(gotRequests, "/modules/platforms/0.0.7/MODULE.bazel") {
+		t.Fatalf("registry requests = %v, want local_config_platform's platforms@0.0.7 requirement", gotRequests)
+	}
 	if !slices.Contains(gotRequests, "/modules/rules_java/8.11.0/MODULE.bazel") {
 		t.Fatalf("registry requests = %v, want rules_java@8.11.0 fetch", gotRequests)
 	}
@@ -1432,33 +1437,28 @@ func TestResolve_TrailingWhitespace(t *testing.T) {
 
 // TestResolve_LargeContent tests handling of very large MODULE.bazel files
 func TestResolve_LargeContent(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `module(name = "dep", version = "1.0.0")`)
-	}))
-	defer server.Close()
-
 	ctx := context.Background()
+	const count = 100
 
-	// Generate content with many dependencies
+	// Bazel rejects repeated declarations of the same dependency. Generate
+	// distinct modules so this exercises a large valid root.
 	var content strings.Builder
 	content.WriteString(`module(name = "large_project", version = "1.0.0")
 `)
-	for range 100 {
-		fmt.Fprintf(&content, "bazel_dep(name = \"dep\", version = \"1.0.0\")\n")
+	files := make(map[string]string, count)
+	for i := range count {
+		name := fmt.Sprintf("dep_%03d", i)
+		content.WriteString(discoveryDep(name, "1.0.0"))
+		files[fmt.Sprintf("/modules/%s/1.0.0/MODULE.bazel", name)] = discoveryModule(name, "1.0.0")
 	}
 
-	// Should not panic or timeout quickly
-	result, err := ResolveContent(ctx, content.String(), ResolutionOptions{
-		Registries: []string{server.URL},
-	})
-
-	// We expect success here since all deps point to the same module
+	result, err := Resolve(ctx, ContentSource(content.String()),
+		WithRegistries("http://registry.test"), WithHTTPClient(discoveryHTTPClient(files, nil)))
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
-
-	if result == nil {
-		t.Fatal("Expected non-nil result")
+	if len(result.Modules) != count {
+		t.Fatalf("got %d resolved modules, want %d", len(result.Modules), count)
 	}
 }
 

@@ -23,8 +23,9 @@ ancestor back edges and the outgoing edges of some displayed unused leaves. The 
 every displayed direct edge and permits only these reference-backed omissions. 106 historical cases
 had 1,599 ancestor-cycle edge exclusions and 33 unused-leaf outgoing edge exclusions. No selected
 module or unexpected displayed edge is ignored. Native Bazel 9.0.0 and 9.4.0 comparisons of
-the explicit `rules_java` conflict fixture in default mode passed exact visible module and direct-edge
-sets at the pinned BCR revision, using `--cycles`, batch execution and a bounded JVM.
+the explicit `rules_java` conflict fixture passed exact visible module and direct-edge sets at the
+pinned BCR revision in default mode. Bazel 9.4.0 also passed the same fixture in `include_builtin`
+mode. The comparisons used `--cycles`, batch execution and a bounded JVM.
 
 Exact `MODULE.tools` configurations were verified against the tagged upstream source for 14 more
 stable releases through Bazel 9.4.0, bringing the configuration table to 51 tags. The 37-version saved

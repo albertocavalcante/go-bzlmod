@@ -23,6 +23,10 @@ type ModuleInfo struct {
 	// Name is the module name as declared in module(name = "...").
 	Name string `json:"name"`
 
+	// RepoName is the explicit apparent repository name declared by module().
+	// An empty value uses Name.
+	RepoName string `json:"repo_name,omitempty"`
+
 	// Version is the module version as declared in module(version = "...").
 	Version string `json:"version"`
 

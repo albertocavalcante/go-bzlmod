@@ -254,6 +254,7 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 		targetList := &ResolutionList{Modules: []ModuleToResolve{targetModule}}
 		checkModuleMetadata(ctx, reg, opts, targetList)
 		targetModule = targetList.Modules[0]
+		result.Warnings = append(result.Warnings, targetList.Warnings...)
 	}
 
 	// Apply Bazel compatibility checks to the target module as well.

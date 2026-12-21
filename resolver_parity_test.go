@@ -162,3 +162,108 @@ bazel_dep(name = "alpha", version = "2", repo_name = "alpha_new")
 		t.Fatalf("want duplicate selected-coordinate error, got %v", err)
 	}
 }
+
+func TestRepositoryAliasCollisions(t *testing.T) {
+	for _, tc := range []struct {
+		name, root, bazelVersion, alias string
+	}{
+		{"distinct modules", `module(name = "root")
+bazel_dep(name = "left", version = "1", repo_name = "shared")
+bazel_dep(name = "right", version = "1", repo_name = "shared")`, "", "shared"},
+		{"default alias", `module(name = "root")
+bazel_dep(name = "left", version = "1")
+bazel_dep(name = "right", version = "1", repo_name = "left")`, "", "left"},
+		{"ignored dev alias", `module(name = "root")
+bazel_dep(name = "left", version = "1")
+bazel_dep(name = "right", version = "1", repo_name = "left", dev_dependency = True)`, "", "left"},
+		{"own default alias", `module(name = "root")
+bazel_dep(name = "left", version = "1", repo_name = "root")`, "", "root"},
+		{"own explicit alias", `module(name = "root", repo_name = "self")
+bazel_dep(name = "left", version = "1", repo_name = "self")`, "", "self"},
+		{"implicit builtin alias", `module(name = "root")
+bazel_dep(name = "left", version = "1", repo_name = "bazel_tools")`, "9.3.3", "bazel_tools"},
+		{"own alias builtin collision", `module(name = "root", repo_name = "local_config_platform")`, "8.2.1", "local_config_platform"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				t.Errorf("unexpected registry request: %s", req.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer registry.Close()
+			_, err := Resolve(context.Background(), ContentSource(tc.root), WithRegistries(registry.URL),
+				WithBazelVersion(tc.bazelVersion), WithBazelToolsLookup(func(string) []bazeltools.ToolDep { return nil }))
+			var bad *BadModuleError
+			if !errors.As(err, &bad) || !strings.Contains(err.Error(), tc.alias) || !strings.Contains(err.Error(), "already defined") {
+				t.Fatalf("want repo name collision for %q, got %v", tc.alias, err)
+			}
+		})
+	}
+}
+
+func TestRepositoryAliasCollisionInTransitiveModule(t *testing.T) {
+	files := map[string]string{
+		"/modules/alpha/1/MODULE.bazel": `module(name = "alpha")
+bazel_dep(name = "left", version = "1")
+bazel_dep(name = "right", version = "1", repo_name = "left", dev_dependency = True)`,
+	}
+	_, err := Resolve(context.Background(), ContentSource(`module(name = "root")
+bazel_dep(name = "alpha", version = "1")`), WithRegistries("http://registry.test"),
+		WithHTTPClient(discoveryHTTPClient(files, nil)))
+	var bad *BadModuleError
+	if !errors.As(err, &bad) || !strings.Contains(err.Error(), "already defined") {
+		t.Fatalf("want ignored dev alias collision in transitive module, got %v", err)
+	}
+}
+
+func TestExplicitOwnRepoNamePreservesDefaultModuleAlias(t *testing.T) {
+	source := `module(name = "root", repo_name = "self")
+bazel_dep(name = "alpha", version = "1", repo_name = "root")
+bazel_dep(name = "alpha", version = "1", repo_name = None)`
+	info, err := ParseModuleContent(source)
+	if err != nil || info.RepoName != "self" {
+		t.Fatalf("want explicit module repo_name, got %v, %v", info, err)
+	}
+	files := map[string]string{"/modules/alpha/1/MODULE.bazel": discoveryModule("alpha", "1")}
+	result, err := Resolve(context.Background(), ContentSource(source), WithRegistries("http://registry.test"),
+		WithHTTPClient(discoveryHTTPClient(files, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.Graph.Get(result.Graph.Root).RepositoryAliases["root"]; got != (graph.ModuleKey{Name: "alpha", Version: "1"}) {
+		t.Fatalf("unexpected alias target: %s", got)
+	}
+}
+
+func TestOwnRepoNameLiteralValidation(t *testing.T) {
+	for _, input := range []string{
+		`module(name = "root", repo_name = make_name())`,
+		`module(name = "root", repo_name = "bad+name")`,
+	} {
+		if _, err := ParseModuleContent(input); err == nil {
+			t.Fatalf("expected invalid or computed repo_name rejection: %s", input)
+		}
+	}
+	// The tagged reference accepts digit-leading repo names from 8.3 onward.
+	for _, tc := range []struct {
+		version string
+		allowed bool
+	}{{"8.2.1", false}, {"8.3.0", true}} {
+		_, err := Resolve(context.Background(), ContentSource(`module(name = "root", repo_name = "1self")`),
+			WithBazelVersion(tc.version), WithBazelToolsLookup(func(string) []bazeltools.ToolDep { return nil }))
+		if (err == nil) != tc.allowed {
+			t.Fatalf("Bazel %s allowed=%v, err=%v", tc.version, tc.allowed, err)
+		}
+	}
+}
+
+func TestCustomToolLookupKeepsOrdinaryDependencies(t *testing.T) {
+	files := map[string]string{"/modules/rules_apple/1/MODULE.bazel": discoveryModule("rules_apple", "1")}
+	result, err := Resolve(context.Background(), ContentSource(`module(name = "root")`),
+		WithBazelVersion("9.3.3"), WithBazelToolsLookup(func(string) []bazeltools.ToolDep {
+			return []bazeltools.ToolDep{{Name: "rules_apple", Version: "1"}}
+		}), WithIncludeBuiltinModules(true), WithRegistries("http://registry.test"),
+		WithHTTPClient(discoveryHTTPClient(files, nil)))
+	if err != nil || !result.HasModule("rules_apple") {
+		t.Fatalf("custom lookup dependency should be ordinary: %v, %v", result, err)
+	}
+}

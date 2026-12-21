@@ -53,7 +53,8 @@ func bazelToolsRootDeps(
 	lookup BazelToolsLookup,
 	transformer BazelToolsTransformer,
 ) []Dependency {
-	if lookup == nil {
+	useTaggedLookup := lookup == nil
+	if useTaggedLookup {
 		lookup = bazeltools.LookupDeps
 	}
 	deps := lookup(bazelVersion)
@@ -68,7 +69,7 @@ func bazelToolsRootDeps(
 		rootDeps = append(rootDeps, Dependency{
 			Name:       toolDep.Name,
 			Version:    toolDep.Version,
-			IsNodepDep: bazeltools.IsNodepDependency(bazelVersion, toolDep.Name),
+			IsNodepDep: useTaggedLookup && bazeltools.IsNodepDependency(bazelVersion, toolDep.Name),
 		})
 	}
 	return rootDeps
@@ -143,6 +144,9 @@ func (r *selectionResolver) Resolve(ctx context.Context, rootModule *ModuleInfo)
 	if err := validateOverrideRegistries(rootModule.Overrides); err != nil {
 		return nil, err
 	}
+	if err := r.validateRepositoryNames(rootModule); err != nil {
+		return nil, err
+	}
 
 	// Phase 1: Build the raw dependency graph by fetching all transitive deps
 	depGraph, moduleInfoCache, err := r.buildDepGraph(ctx, rootModule)
@@ -169,8 +173,8 @@ func (r *selectionResolver) Resolve(ctx context.Context, rootModule *ModuleInfo)
 	// Bazel 6.6.0 does not perform this check.
 	overrides := convertOverrides(rootModule.Overrides)
 	if r.options.BazelVersion == "" || version.Compare(r.options.BazelVersion, "7.0.0") >= 0 {
-		if err := verifyOverrideModules(depGraph, overrides); err != nil {
-			return nil, err
+		if validationErr := verifyOverrideModules(depGraph, overrides); validationErr != nil {
+			return nil, validationErr
 		}
 	}
 
@@ -192,6 +196,61 @@ func (r *selectionResolver) Resolve(ctx context.Context, rootModule *ModuleInfo)
 	}
 	list.Warnings = append(list.Warnings, warnings...)
 	return list, nil
+}
+
+// validateRepositoryNames mirrors ModuleThreadContext.addRepoNameUsage.
+// An ignored dev dependency reserves its explicit repo name even though it
+// contributes no dependency edge. A nodep declaration does not reserve a name.
+// https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
+func (r *selectionResolver) validateRepositoryNames(module *ModuleInfo) error {
+	seen := make(map[string]string)
+	reserve := func(name, usage string) error {
+		if name == "" {
+			return nil
+		}
+		if previous, ok := seen[name]; ok {
+			return &BadModuleError{Message: fmt.Sprintf("repo name %q cannot be defined %s: already defined %s", name, usage, previous)}
+		}
+		seen[name] = usage
+		return nil
+	}
+	ownName := cmp.Or(module.RepoName, module.Name)
+	if err := r.validateRepoNameForVersion(module.RepoName); err != nil {
+		return err
+	}
+	if err := reserve(ownName, "as the module's own repository"); err != nil {
+		return err
+	}
+	for _, builtin := range r.appendBuiltinDeps(nil, module.Name) {
+		if err := reserve(builtin.Name, "as a built-in dependency"); err != nil {
+			return err
+		}
+	}
+	for _, dep := range module.Dependencies {
+		if dep.IsNodepDep {
+			continue
+		}
+		if err := r.validateRepoNameForVersion(dep.RepoName); err != nil {
+			return err
+		}
+		if err := reserve(cmp.Or(dep.RepoName, dep.Name), fmt.Sprintf("by bazel_dep(%q)", dep.Name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Bazel used alphabetic initial characters for user-provided repository
+// names until 8.3; modern versions permit ASCII digits as well.
+func (r *selectionResolver) validateRepoNameForVersion(name string) error {
+	if err := validateUserRepoName(name); err != nil {
+		return err
+	}
+	if name != "" && r.options.BazelVersion != "" && version.Compare(r.options.BazelVersion, "8.3.0") < 0 &&
+		name[0] >= '0' && name[0] <= '9' {
+		return &BadModuleError{Message: fmt.Sprintf("invalid user-provided repo name %q: must start with a letter in Bazel %s", name, r.options.BazelVersion)}
+	}
+	return nil
 }
 
 // buildDepSpecs converts Dependency entries to selection.DepSpec, applying
@@ -461,6 +520,9 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 				switch override.Type {
 				case overrideTypeGit, overrideTypeLocalPath, overrideTypeArchive:
 					localModule, stubbed, err := loadSourceOverride(override, r.options.UnfetchedSourceOverrides)
+					if err == nil {
+						err = r.validateRepositoryNames(localModule)
+					}
 					if err != nil {
 						cancel()
 						wg.Wait()
@@ -530,6 +592,9 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 					)
 				}
 				moduleInfo, err := fetchModuleWithProgress(ctx, registryToUse, k.Name, k.Version, r.options.OnProgress)
+				if err == nil {
+					err = r.validateRepositoryNames(moduleInfo)
+				}
 				if err != nil {
 					select {
 					case errCh <- fmt.Errorf("fetch %s@%s: %w", k.Name, k.Version, err):
@@ -615,12 +680,12 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 // verifyOverrideModules rejects unused root overrides as Bazel does after
 // discovery, before selection prunes versions.
 // https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/BazelModuleResolutionFunction.java
-func verifyOverrideModules(graph *selection.DepGraph, overrides map[string]selection.Override) error {
+func verifyOverrideModules(depGraph *selection.DepGraph, overrides map[string]selection.Override) error {
 	if len(overrides) == 0 {
 		return nil
 	}
 	discovered := make(map[string]bool)
-	for key := range graph.Modules {
+	for key := range depGraph.Modules {
 		discovered[key.Name] = true
 	}
 	var missing []string

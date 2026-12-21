@@ -264,6 +264,10 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 
 			foundModule = true
 			info.Name = buildutil.String(call, "name")
+			info.RepoName = buildutil.String(call, "repo_name")
+			if err := validateUserRepoName(info.RepoName); err != nil {
+				return nil, err
+			}
 			info.Version = buildutil.String(call, attributeVersion)
 			if registryVersion != "" {
 				info.Version = registryVersion
@@ -306,6 +310,9 @@ func extractModuleInfoFrom(f *build.File, registryVersion string, requireModule 
 			}
 			if dep.Name == "" {
 				return nil, fmt.Errorf("bazel_dep requires name")
+			}
+			if err := validateUserRepoName(dep.RepoName); err != nil {
+				return nil, err
 			}
 			if buildutil.IsNone(call, "repo_name") {
 				dep.IsNodepDep = true
@@ -439,7 +446,7 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 	var stringsOnly, listsOnly []string
 	switch directive {
 	case directiveModule:
-		stringsOnly = []string{"name", attributeVersion}
+		stringsOnly = []string{"name", attributeVersion, "repo_name"}
 		listsOnly = []string{"bazel_compatibility"}
 	case directiveBazelDep:
 		stringsOnly = []string{"name", attributeVersion, "repo_name"}
@@ -494,6 +501,18 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// The latest Bazel releases accept these user-provided repository names.
+// Older releases required an alphabetic initial character; the resolver
+// enforces that additional version-specific restriction.
+var userRepoNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+
+func validateUserRepoName(name string) error {
+	if name != "" && !userRepoNamePattern.MatchString(name) {
+		return &BadModuleError{Message: fmt.Sprintf("invalid user-provided repo name %q", name)}
 	}
 	return nil
 }
