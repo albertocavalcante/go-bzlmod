@@ -262,7 +262,7 @@ Run the deterministic scaling benchmarks without live registry requests or Bazel
 
 ```sh
 GOMAXPROCS=4 go test -run '^$' \
-  -bench 'Benchmark(ParseModuleScaling|ResolveSharedVersions|SelectionLayered|SelectionFirstSuccess|GraphBoundedPaths|LockfileRegistryHashes)$' \
+  -bench 'Benchmark(ParseModuleScaling|ResolvedSyntaxNesting|ResolveSharedVersions|SelectionLayered|SelectionFirstSuccess|GraphBoundedPaths|LockfileRegistryHashes)$' \
   -benchmem -benchtime=200ms -count=5 ./...
 ```
 

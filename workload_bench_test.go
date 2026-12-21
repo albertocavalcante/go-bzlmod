@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/albertocavalcante/go-bzlmod-ast/third_party/buildtools/build"
 )
 
 // Parse distinct dependencies, with and without earlier scalar bindings. The
@@ -53,6 +55,42 @@ func BenchmarkParseModuleScaling(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// BenchmarkResolvedSyntaxNesting exercises the complete parsing and constant
+// resolution path on nested expressions that must remain unevaluated.
+func BenchmarkResolvedSyntaxNesting(b *testing.B) {
+	for _, depth := range []int{128, 1024, 4096} {
+		b.Run(fmt.Sprintf("depth=%d", depth), func(b *testing.B) {
+			content := []byte("bazel_dep(name = 'a', version = " +
+				strings.Repeat("'{}'.format(", depth) + "compute()" +
+				strings.Repeat(")", depth) + ")\n")
+			b.SetBytes(int64(len(content)))
+			b.ReportAllocs()
+			var file *build.File
+			for b.Loop() {
+				var err error
+				file, err = ResolvedSyntax("MODULE.bazel", content)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			if file == nil || len(file.Stmt) != 1 {
+				b.Fatalf("expected one dependency statement, got %v", file)
+			}
+			call, ok := file.Stmt[0].(*build.CallExpr)
+			if !ok || len(call.List) != 2 {
+				b.Fatalf("unexpected dependency statement: %v", file.Stmt)
+			}
+			arg, ok := call.List[1].(*build.AssignExpr)
+			if !ok {
+				b.Fatal("expected a version keyword argument")
+			}
+			if _, computed := arg.RHS.(*build.CallExpr); !computed {
+				b.Fatal("nested computed version was replaced with a literal")
+			}
+		})
 	}
 }
 
