@@ -12,7 +12,6 @@ import (
 func TestComputedCoordinatesReturnUnsupported(t *testing.T) {
 	for _, declaration := range []string{
 		`bazel_dep(name="alpha", version=VERSION)`,
-		`bazel_dep(name="alpha", version="1." + "0")`,
 		`bazel_dep(name="alpha", version=".".join(["1", "0"]))`,
 		`bazel_dep(name=NAME, version="1.0")`,
 		`single_version_override(module_name="alpha", version=VERSION)`,

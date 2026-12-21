@@ -82,6 +82,15 @@ func ParseRootModuleContent(content string) (*ModuleInfo, error) {
 	return parseModuleContent("MODULE.bazel", []byte(content), false, "")
 }
 
+// ParseRegistryModuleContent parses the MODULE.bazel of version of a module
+// that a registry serves. The version is the registry's coordinate and is
+// authoritative: module()'s own version, which may be computed, is not read.
+// Like the resolver, it ignores include() in such a module, where Bazel allows
+// none. Use ParseModuleContent when the coordinate is not known.
+func ParseRegistryModuleContent(content, version string) (*ModuleInfo, error) {
+	return parseModuleWithRegistryVersion("MODULE.bazel", []byte(content), version)
+}
+
 func parseModule(filename string, content []byte) (*ModuleInfo, error) {
 	return parseModuleWithRegistryVersion(filename, content, "")
 }
@@ -123,6 +132,7 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 	if err := validateDirectivePlacement(f); err != nil {
 		return nil, err
 	}
+	resolveTopLevelConstants(f)
 	info := &ModuleInfo{
 		Dependencies:      []Dependency{},
 		NodepDependencies: []Dependency{},

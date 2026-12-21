@@ -70,6 +70,14 @@ name; use the graph's module keys for version-specific queries.
 Use `ParseModuleContent` or `ParseModuleFile` to extract declarations without registry resolution.
 Use `ParseRootModuleContent` for a user's own root `MODULE.bazel`: Bazel lets a root omit `module()`, and
 `Name` and `Version` are then empty. `ParseModuleContent` still rejects a missing `module()`.
+Use `ParseRegistryModuleContent` when the module comes from a registry and its version is known: that version
+is authoritative, so a computed `module(version = ...)` is not an obstacle.
+
+A MODULE.bazel is Starlark, and the parser reads it without evaluating it. A name bound once at the top level to a
+literal (a string, integer, `True`, `False`, `None`, a list of those, a concatenation of strings, or a `"{}".format(...)`
+or `%` of them) is replaced by that literal where a directive uses it. Anything else that is computed, such as a loop
+that declares dependencies, is an `UnsupportedInputError` that names the directive and the line and column; a value is
+never guessed.
 
 `FileSource` and `ContentSource` resolve a root as Bazel reads it, with or without `module()`. An empty or
 whitespace-only root therefore resolves to an empty graph instead of failing. `ParseModuleFile` and the
