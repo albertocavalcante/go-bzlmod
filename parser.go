@@ -133,8 +133,16 @@ func ResolvedRegistrySyntax(filename string, content []byte, version string) (*b
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
+	return registryTree(f)
+}
+
+// registryTree applies to the syntax tree of a registry module what Bazel does
+// with such a module. Names are resolved first, so a dev_dependency given as a
+// constant is seen as the literal it is when deciding what Bazel ignores.
+func registryTree(f *build.File) (*build.File, error) {
 	resolveTopLevelConstants(f)
 	if hasInclude(f) {
+		var err error
 		if f, err = dropRegistryModuleIncludes(f); err != nil {
 			return nil, err
 		}
@@ -160,15 +168,9 @@ func parseModuleContent(filename string, content []byte, requireModule bool, reg
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
 	}
 	if registryVersion != "" {
-		// Resolve first, so a dev_dependency given as a constant is seen as
-		// the literal it is when deciding what Bazel ignores.
-		resolveTopLevelConstants(f)
-		if hasInclude(f) {
-			if f, err = dropRegistryModuleIncludes(f); err != nil {
-				return nil, err
-			}
+		if f, err = registryTree(f); err != nil {
+			return nil, err
 		}
-		f = dropIgnoredComprehensions(f)
 	}
 	info, err := extractModuleInfo(f, registryVersion, requireModule, nil)
 	if err != nil {

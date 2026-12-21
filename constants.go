@@ -12,9 +12,9 @@ import (
 // parser build a huge one by repeated doubling.
 const maxConstantLen = 4096
 
-// resolveTopLevelConstants replaces, in the keyword arguments of the
-// directives this package reads, a name that Bazel would evaluate to a literal
-// by that literal. A MODULE.bazel is Starlark, so after
+// resolveTopLevelConstants replaces, in the arguments of the statements of f,
+// every part that Bazel would evaluate to a literal by that literal. A
+// MODULE.bazel is Starlark, so after
 //
 //	VERSION = "1.2.3"
 //	bazel_dep(name = "x", version = VERSION)
@@ -32,44 +32,45 @@ const maxConstantLen = 4096
 // with a for, if, def, lambda or load statement, which Bazel does not allow in
 // a MODULE.bazel, resolves nothing.
 //
-// A resolved value takes the position of the name it replaces, so an error
-// about it points at the use.
+// Every node is looked at once, children before their parent, so the work is
+// linear in the size of the file; the text built while resolving is bounded
+// per string (maxConstantLen) and per file (maxResolvedBytes). A resolved value
+// takes the position of the name it replaces, so an error about it points at
+// the use.
 func resolveTopLevelConstants(f *build.File) {
 	if hasStatementBazelRejects(f) {
 		return
 	}
-	bound := bindingCounts(f)
-	constants := map[string]build.Expr{}
+	r := &resolver{constants: map[string]build.Expr{}, bound: bindingCounts(f), lists: map[*build.ListExpr]bool{}}
 	for i := range f.Stmt {
 		if assign, ok := f.Stmt[i].(*build.AssignExpr); ok && assign.Op == "=" {
-			if name, ok := assign.LHS.(*build.Ident); ok && bound[name.Name] == 1 {
-				value := evalLiteral(assign.RHS, constants)
-				if _, isList := value.(*build.ListExpr); value != nil && !isList {
-					constants[name.Name] = value
-					continue
+			assign.RHS = r.fold(assign.RHS)
+			if name, ok := assign.LHS.(*build.Ident); ok && r.bound[name.Name] == 1 && r.isLiteral(assign.RHS) {
+				if _, isList := assign.RHS.(*build.ListExpr); !isList {
+					r.constants[name.Name] = assign.RHS
 				}
 			}
-			// Not a constant: what it computes may still use some, as in
-			// ext = use_extension("//:e.bzl", "e", dev_dependency = DEV).
-			assign.RHS = resolveIn(assign.RHS, constants)
 			continue
 		}
-		f.Stmt[i] = resolveIn(f.Stmt[i], constants)
+		f.Stmt[i] = r.fold(f.Stmt[i])
 	}
 }
 
-// resolveIn replaces, inside the expression e, every part that evaluates
-// to a literal by that literal, positional and keyword arguments alike. What it
-// leaves alone is where a name is not a value: the callee of a call, the
-// receiver of a method or attribute, the name of a keyword argument and the
-// variables of a comprehension.
-func resolveIn(e build.Expr, constants map[string]build.Expr) build.Expr {
-	if value := evalLiteral(e, constants); value != nil {
-		return atUse(value, e)
-	}
-	parent := e
-	build.WalkOnce(parent, func(child *build.Expr) {
-		switch p := parent.(type) {
+// maxResolvedBytes bounds the text built by one file's resolution in total.
+const maxResolvedBytes = 1 << 20
+
+type resolver struct {
+	constants map[string]build.Expr
+	bound     map[string]int
+	built     int // bytes of text built so far
+	lists     map[*build.ListExpr]bool
+}
+
+// fold resolves the children of e, then e itself when it has become a literal
+// value, and returns the expression to use in its place.
+func (r *resolver) fold(e build.Expr) build.Expr {
+	build.WalkOnce(e, func(child *build.Expr) {
+		switch p := e.(type) {
 		case *build.CallExpr:
 			if *child == p.X {
 				return
@@ -85,9 +86,12 @@ func resolveIn(e build.Expr, constants map[string]build.Expr) build.Expr {
 				return
 			}
 		}
-		*child = resolveIn(*child, constants)
+		*child = r.fold(*child)
 	})
-	return parent
+	if value := r.eval(e); value != nil {
+		return atUse(value, e)
+	}
+	return e
 }
 
 // hasStatementBazelRejects reports whether f has a statement that Bazel's
@@ -142,12 +146,12 @@ func bindingCounts(f *build.File) map[string]int {
 	return counts
 }
 
-// atUse returns value as a new node that starts where use does.
+// atUse returns value as a new node that spans where use does.
 func atUse(value, use build.Expr) build.Expr {
-	pos, _ := use.Span()
+	pos, end := use.Span()
 	switch v := value.Copy().(type) {
 	case *build.StringExpr:
-		v.Start = pos
+		v.Start, v.End = pos, end
 		return v
 	case *build.LiteralExpr:
 		v.Start = pos
@@ -156,7 +160,7 @@ func atUse(value, use build.Expr) build.Expr {
 		v.NamePos = pos
 		return v
 	case *build.ListExpr:
-		v.Start = pos
+		v.Start, v.Pos = pos, end
 		return v
 	case *build.UnaryExpr:
 		v.OpStart = pos
@@ -165,52 +169,83 @@ func atUse(value, use build.Expr) build.Expr {
 	return value
 }
 
-// evalLiteral returns the literal e stands for, or nil. The result is a new
-// node that keeps the start of e, so an error about it still points at the
-// source.
-func evalLiteral(e build.Expr, constants map[string]build.Expr) build.Expr {
+// isLiteral reports whether e is a value that needs no evaluation. A list is
+// one when every element is, and the answer for each list is remembered, so that
+// the check of a list looks at its elements and not at everything below them.
+func (r *resolver) isLiteral(e build.Expr) bool {
 	switch e := e.(type) {
-	case *build.StringExpr:
-		return e
-	case *build.LiteralExpr:
-		return e
+	case *build.StringExpr, *build.LiteralExpr:
+		return true
 	case *build.Ident:
-		switch e.Name {
-		case literalTrue, literalFalse, "None":
-			return e
+		return e.Name == literalTrue || e.Name == literalFalse || e.Name == "None"
+	case *build.UnaryExpr:
+		_, ok := e.X.(*build.LiteralExpr)
+		return ok && e.Op == "-"
+	case *build.ListExpr:
+		if known, ok := r.lists[e]; ok {
+			return known
 		}
-		if value, ok := constants[e.Name]; ok {
+		literal := true
+		for _, x := range e.List {
+			if !r.isLiteral(x) {
+				literal = false
+				break
+			}
+		}
+		r.lists[e] = literal
+		return literal
+	}
+	return false
+}
+
+// eval returns the literal e stands for, given that its children are already
+// folded, or nil.
+func (r *resolver) eval(e build.Expr) build.Expr {
+	switch e := e.(type) {
+	case *build.Ident:
+		if value, ok := r.constants[e.Name]; ok {
 			return value
 		}
+		if r.isLiteral(e) {
+			return e
+		}
+	case *build.StringExpr, *build.LiteralExpr:
+		return e
 	case *build.ParenExpr:
-		return evalLiteral(e.X, constants)
-	case *build.UnaryExpr:
-		if literal, ok := evalLiteral(e.X, constants).(*build.LiteralExpr); ok && e.Op == "-" {
-			return &build.UnaryExpr{OpStart: e.OpStart, Op: "-", X: literal}
+		if r.isLiteral(e.X) {
+			return e.X
 		}
-	case *build.ListExpr:
-		values := make([]build.Expr, 0, len(e.List))
-		for _, element := range e.List {
-			value := evalLiteral(element, constants)
-			if value == nil {
-				return nil
-			}
-			values = append(values, value)
+	case *build.UnaryExpr, *build.ListExpr:
+		if r.isLiteral(e) {
+			return e
 		}
-		return &build.ListExpr{Start: e.Start, List: values}
 	case *build.CallExpr:
-		return evalFormatCall(e, constants)
+		return r.evalFormatCall(e)
 	case *build.BinaryExpr:
 		if e.Op == "%" {
-			return evalPercentFormat(e, constants)
+			return r.evalPercentFormat(e)
 		}
-		left, lok := evalLiteral(e.X, constants).(*build.StringExpr)
-		right, rok := evalLiteral(e.Y, constants).(*build.StringExpr)
-		if e.Op == "+" && lok && rok && len(left.Value)+len(right.Value) <= maxConstantLen {
-			return &build.StringExpr{Start: left.Start, Value: left.Value + right.Value}
+		left, lok := e.X.(*build.StringExpr)
+		right, rok := e.Y.(*build.StringExpr)
+		if e.Op == "+" && lok && rok {
+			return r.text(left.Start, left.Value, right.Value)
 		}
 	}
 	return nil
+}
+
+// text returns a string literal of the concatenation of parts, or nil when it
+// would be longer than maxConstantLen or the file has built too much already.
+func (r *resolver) text(start build.Position, parts ...string) build.Expr {
+	n := 0
+	for _, p := range parts {
+		n += len(p)
+	}
+	if n > maxConstantLen || r.built+n > maxResolvedBytes {
+		return nil
+	}
+	r.built += n
+	return &build.StringExpr{Start: start, Value: strings.Join(parts, "")}
 }
 
 // literalText is the text a string or integer literal contributes to a
@@ -234,7 +269,7 @@ func literalText(e build.Expr) (string, bool) {
 
 // evalFormatCall evaluates "text {}".format(a, b) with positional arguments
 // that are string or integer literals, and as many of them as there are {}.
-func evalFormatCall(call *build.CallExpr, constants map[string]build.Expr) build.Expr {
+func (r *resolver) evalFormatCall(call *build.CallExpr) build.Expr {
 	dot, ok := call.X.(*build.DotExpr)
 	if !ok || dot.Name != "format" {
 		return nil
@@ -245,7 +280,7 @@ func evalFormatCall(call *build.CallExpr, constants map[string]build.Expr) build
 	}
 	args := make([]string, 0, len(call.List))
 	for _, arg := range call.List {
-		text, ok := literalText(evalLiteral(arg, constants))
+		text, ok := literalText(arg)
 		if !ok {
 			return nil
 		}
@@ -254,9 +289,10 @@ func evalFormatCall(call *build.CallExpr, constants map[string]build.Expr) build
 	var out strings.Builder
 	next := 0
 	for rest := format.Value; rest != ""; {
-		switch {
-		case out.Len() > maxConstantLen:
+		if out.Len() > maxConstantLen {
 			return nil
+		}
+		switch {
 		case strings.HasPrefix(rest, "{{"), strings.HasPrefix(rest, "}}"):
 			out.WriteByte(rest[0])
 			rest = rest[2:]
@@ -274,15 +310,15 @@ func evalFormatCall(call *build.CallExpr, constants map[string]build.Expr) build
 			rest = rest[1:]
 		}
 	}
-	if next != len(args) || out.Len() > maxConstantLen {
+	if next != len(args) {
 		return nil
 	}
-	return &build.StringExpr{Start: format.Start, Value: out.String()}
+	return r.text(format.Start, out.String())
 }
 
 // evalPercentFormat evaluates "text %s %d" % (a, b) with %s, %d and %% and
 // literal operands of the matching kind.
-func evalPercentFormat(e *build.BinaryExpr, constants map[string]build.Expr) build.Expr {
+func (r *resolver) evalPercentFormat(e *build.BinaryExpr) build.Expr {
 	format, ok := e.X.(*build.StringExpr)
 	if !ok {
 		return nil
@@ -312,7 +348,7 @@ func evalPercentFormat(e *build.BinaryExpr, constants map[string]build.Expr) bui
 		if (format.Value[i] != 's' && format.Value[i] != 'd') || next == len(operands) {
 			return nil
 		}
-		value := evalLiteral(operands[next], constants)
+		value := operands[next]
 		next++
 		text, ok := literalText(value)
 		if _, isInt := value.(*build.LiteralExpr); !ok || (format.Value[i] == 'd' && !isInt) {
@@ -320,8 +356,8 @@ func evalPercentFormat(e *build.BinaryExpr, constants map[string]build.Expr) bui
 		}
 		out.WriteString(text)
 	}
-	if next != len(operands) || out.Len() > maxConstantLen {
+	if next != len(operands) {
 		return nil
 	}
-	return &build.StringExpr{Start: format.Start, Value: out.String()}
+	return r.text(format.Start, out.String())
 }

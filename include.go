@@ -180,14 +180,19 @@ func includeShape(call *build.CallExpr) (dev, ok bool) {
 // literal dev_dependency = True, which Bazel ignores in any module but the
 // root, and overrides, which it also ignores there. Such a comprehension is
 // often a loop over test fixtures that the module's own tests use. Any other
-// content in it keeps it, and so keeps it unsupported.
+// content in it keeps it, and so keeps it unsupported: a directive anywhere
+// else in the comprehension (in a clause, in an argument) may declare a real
+// dependency, so the number of directive names in it must be the number of the
+// ignored calls found in its body.
 func dropIgnoredComprehensions(f *build.File) *build.File {
 	var kept []build.Expr
 	dropped := false
 	for _, stmt := range f.Stmt {
-		if c, ok := stmt.(*build.Comprehension); ok && declaresOnlyIgnoredCalls(c.Body) {
-			dropped = true
-			continue
+		if c, ok := stmt.(*build.Comprehension); ok {
+			if n, ok := ignoredCalls(c.Body); ok && n == directiveMentions(c) {
+				dropped = true
+				continue
+			}
 		}
 		kept = append(kept, stmt)
 	}
@@ -199,40 +204,68 @@ func dropIgnoredComprehensions(f *build.File) *build.File {
 	return &out
 }
 
-// declaresOnlyIgnoredCalls reports whether e is a bazel_dep call with a
-// literal dev_dependency = True or an override call, or a list, tuple or
-// parenthesis of only those.
-func declaresOnlyIgnoredCalls(e build.Expr) bool {
+// ignoredCalls counts the calls in e if e is a bazel_dep call with a literal
+// dev_dependency = True or an override call, or a list, tuple or parenthesis of
+// only those; ok is false for anything else.
+func ignoredCalls(e build.Expr) (n int, ok bool) {
 	switch e := e.(type) {
 	case *build.ParenExpr:
-		return declaresOnlyIgnoredCalls(e.X)
+		return ignoredCalls(e.X)
 	case *build.ListExpr:
-		return allIgnored(e.List)
+		return ignoredCallsOf(e.List)
 	case *build.TupleExpr:
-		return allIgnored(e.List)
+		return ignoredCallsOf(e.List)
 	case *build.CallExpr:
 		switch buildutil.FuncName(e) {
 		case directiveSingleVersion, directiveMultipleVersion, directiveLocalPath, directiveGit, directiveArchive:
-			return true
+			return 1, true
 		case directiveBazelDep:
 			for _, arg := range e.List {
 				if assign, ok := arg.(*build.AssignExpr); ok && assign.Op == "=" {
 					if name, ok := assign.LHS.(*build.Ident); ok && name.Name == attributeDevDependency {
 						value, ok := assign.RHS.(*build.Ident)
-						return ok && value.Name == literalTrue
+						return 1, ok && value.Name == literalTrue
 					}
 				}
 			}
 		}
 	}
-	return false
+	return 0, false
 }
 
-func allIgnored(list []build.Expr) bool {
+func ignoredCallsOf(list []build.Expr) (n int, ok bool) {
 	for _, e := range list {
-		if !declaresOnlyIgnoredCalls(e) {
-			return false
+		k, ok := ignoredCalls(e)
+		if !ok {
+			return 0, false
 		}
+		n += k
 	}
-	return len(list) > 0
+	return n, len(list) > 0
+}
+
+// directiveMentions counts the names of the directives that select modules
+// anywhere in e, other than as the name of a keyword argument.
+func directiveMentions(e build.Expr) int {
+	n := 0
+	build.Walk(e, func(x build.Expr, stack []build.Expr) {
+		id, ok := x.(*build.Ident)
+		if !ok {
+			return
+		}
+		switch id.Name {
+		case directiveModule, directiveBazelDep, directiveSingleVersion, directiveMultipleVersion, directiveLocalPath, directiveGit, directiveArchive, directiveInclude:
+		default:
+			return
+		}
+		if len(stack) >= 2 {
+			if assign, ok := stack[len(stack)-1].(*build.AssignExpr); ok && assign.LHS == id {
+				if _, keyword := stack[len(stack)-2].(*build.CallExpr); keyword {
+					return
+				}
+			}
+		}
+		n++
+	})
+	return n
 }

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/albertocavalcante/go-bzlmod-ast/third_party/buildtools/build"
 )
@@ -373,5 +374,81 @@ func TestResolvedRegistrySyntaxDropsWhatBazelIgnores(t *testing.T) {
 	var bad *BadModuleError
 	if _, err := ResolvedRegistrySyntax("MODULE.bazel", []byte("include('//:x.MODULE.bazel')\n"), "1"); !errors.As(err, &bad) {
 		t.Errorf("non-dev include: err = %v, want *BadModuleError", err)
+	}
+}
+
+// Resolution looks at each node once: a deeply nested argument costs time in
+// proportion to its size, not to its size times its depth.
+func TestResolutionIsLinearInNesting(t *testing.T) {
+	const depth = 12000
+	for name, src := range map[string]string{
+		"lists":   "ext = use_extension('//:e.bzl', 'e')\next.t(l = " + strings.Repeat("[", depth) + "compute()" + strings.Repeat("]", depth) + ")\n",
+		"formats": "bazel_dep(name = 'a', version = " + strings.Repeat("'{}'.format(", depth) + "compute()" + strings.Repeat(")", depth) + ")\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			if _, err := ResolvedSyntax("MODULE.bazel", []byte(src)); err != nil {
+				t.Skipf("the parser refuses this depth: %v", err)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("took %v for depth %d, want linear time", d, depth)
+			}
+		})
+	}
+}
+
+// The text built while resolving is bounded for the whole file, not only per
+// string: past the budget names are left as they are.
+func TestResolvedTextIsBoundedPerFile(t *testing.T) {
+	n := strings.Repeat("a", 2000)
+	src := "N = '" + n + "'\nmultiple_version_override(module_name = 'a', versions = [" + strings.TrimSuffix(strings.Repeat("N + N, ", 2000), ", ") + "])\n"
+	f, err := ResolvedSyntax("MODULE.bazel", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, left := 0, 0
+	build.Walk(f.Stmt[1], func(x build.Expr, _ []build.Expr) {
+		switch x := x.(type) {
+		case *build.StringExpr:
+			if len(x.Value) == 4000 { // a sum that was resolved
+				built += len(x.Value)
+			}
+		case *build.BinaryExpr:
+			left++
+		}
+	})
+	if built > maxResolvedBytes || left == 0 {
+		t.Errorf("built %d bytes of text and left %d sums unresolved; want at most %d bytes and some left", built, left, maxResolvedBytes)
+	}
+}
+
+// A resolved value ends where the name it replaces does.
+func TestResolvedValueSpansTheUse(t *testing.T) {
+	f, err := ResolvedSyntax("MODULE.bazel", []byte("V = 'abcdef'\nbazel_dep(name = 'a', version = V)\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := f.Stmt[1].(*build.CallExpr).List[1].(*build.AssignExpr).RHS
+	start, end := version.Span()
+	if start.Line != 2 || end.Line != 2 || end.LineRune-start.LineRune != 1 {
+		t.Errorf("span = %v..%v, want the one-character name V", start, end)
+	}
+}
+
+// A comprehension is only ignorable when it declares nothing else: a
+// directive anywhere else in it, in a clause or an argument, may declare a
+// real dependency.
+func TestRegistryComprehensionWithAHiddenDirectiveIsKept(t *testing.T) {
+	for name, comp := range map[string]string{
+		"in the iterable": `[bazel_dep(name = "t", version = "1", dev_dependency = True) for x in [bazel_dep(name = "real", version = "1")]]`,
+		"in an argument":  `[bazel_dep(name = "t", version = "1", dev_dependency = True, repo_name = bazel_dep(name = "real", version = "1")) for x in [1]]`,
+		"in a condition":  `[bazel_dep(name = "t", version = "1", dev_dependency = True) for x in [1] if bazel_dep(name = "real", version = "1")]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseRegistryModuleContent("module(name = 'm', version = '1')\n"+comp+"\n", "1")
+			if !errors.Is(err, errors.ErrUnsupported) {
+				t.Errorf("err = %v, want unsupported: the comprehension may declare a real dependency", err)
+			}
+		})
 	}
 }
