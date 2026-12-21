@@ -193,19 +193,19 @@ participates once its module name is reachable through an ordinary dependency. M
 fail resolution. Selection chooses the highest requested version within each selection group and tries
 ambiguous compatibility choices lazily in deterministic order, honoring context cancellation.
 
-| Capability                                                          | Support                                                                                                   |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Literal top-level `module` and `bazel_dep`                          | Supported, including explicit zero compatibility constraints                                              |
-| Root `single_version_override` / `multiple_version_override`        | Version selection and registry overrides                                                                  |
-| Root `local_path_override`                                          | Reads the local target's real dependencies; FileSource resolves relative paths beside the root file       |
-| Used `git_override` / `archive_override`                            | `errors.ErrUnsupported`; `WithUnfetchedSourceOverrides` keeps them with unknown deps                      |
-| `include` in FileSource and `local_path_override` targets           | Followed as Bazel does: main-repository labels, no cycles, no `module()` in an included file              |
-| `include` in a registry module                                      | `dev_dependency` includes ignored, as in Bazel; any other include is a `BadModuleError`                   |
+| Capability                                                          | Support                                                                                                       |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Literal top-level `module` and `bazel_dep`                          | Supported, including explicit zero compatibility constraints                                                  |
+| Root `single_version_override` / `multiple_version_override`        | Version selection and registry overrides                                                                      |
+| Root `local_path_override`                                          | Reads the local target's real dependencies; FileSource resolves relative paths beside the root file           |
+| Used `git_override` / `archive_override`                            | `errors.ErrUnsupported`; `WithUnfetchedSourceOverrides` keeps them with unknown deps                          |
+| `include` in FileSource and `local_path_override` targets           | Followed as Bazel does: main-repository labels, no cycles, no `module()` in an included file                  |
+| `include` in a registry module                                      | `dev_dependency` includes ignored, as in Bazel; any other include is a `BadModuleError`                       |
 | `include` in `ContentSource`, computed selecting arguments, aliases | Static `errors.ErrUnsupported` with line and column; optional `WithModuleEvaluator` for computed declarations |
-| Module extension and toolchain declarations                         | Not evaluated; their generated repositories are outside the resolved graph                                |
-| Bazel version emulation                                             | Optional `WithBazelVersion`; uses the checked-in `MODULE.tools` table, with custom lookup/transform hooks |
-| Compatibility levels                                                | Legacy behavior without a Bazel version; ignored for the 8.6 branch and 9.1+, retained in the 9.0 branch  |
-| Graph queries                                                       | `result.Graph`, with module keys, paths, reverse dependencies and explanations                            |
+| Module extension and toolchain declarations                         | Not evaluated; their generated repositories are outside the resolved graph                                    |
+| Bazel version emulation                                             | Optional `WithBazelVersion`; uses the checked-in `MODULE.tools` table, with custom lookup/transform hooks     |
+| Compatibility levels                                                | Legacy behavior without a Bazel version; ignored for the 8.6 branch and 9.1+, retained in the 9.0 branch      |
+| Graph queries                                                       | `result.Graph`, with module keys, paths, reverse dependencies and explanations                                |
 
 The extractor permits unrelated extension declarations and ignores unknown calls. It can accept a file
 that Bazel rejects (for example, a misspelled `module()` in a root). Unsupported static selecting inputs
