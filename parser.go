@@ -55,7 +55,7 @@ var bazelCompatibilityPattern = regexp.MustCompile(`^(>=|<=|>|<|-)(\d+\.){2}\d+$
 // For more advanced parsing with error diagnostics and position information,
 // use the ast package instead.
 func ParseModuleFile(filename string) (*ModuleInfo, error) {
-	return parseModuleFile(filename, false)
+	return parseModuleFile(filename, false, true)
 }
 
 // ParseModuleContent parses the content of a MODULE.bazel file.
@@ -68,6 +68,20 @@ func ParseModuleContent(content string) (*ModuleInfo, error) {
 	return parseModule("MODULE.bazel", []byte(content))
 }
 
+// ParseRootModuleContent parses the content of a root MODULE.bazel, the one a
+// user writes at the top of a workspace. Bazel accepts a root module without a
+// module() call, so unlike ParseModuleContent this does not require one; Name
+// and Version are empty in the result then. A module from a registry must still
+// declare itself, so use ParseModuleContent for those.
+//
+// All other rules are those of ParseModuleContent, including that module() is
+// called at most once and before any other directive. Calls this package does
+// not know are ignored, so a misspelled module() reads as a root without one,
+// where Bazel reports an undefined name.
+func ParseRootModuleContent(content string) (*ModuleInfo, error) {
+	return parseModuleContent("MODULE.bazel", []byte(content), false, "")
+}
+
 func parseModule(filename string, content []byte) (*ModuleInfo, error) {
 	return parseModuleWithRegistryVersion(filename, content, "")
 }
@@ -75,6 +89,12 @@ func parseModule(filename string, content []byte) (*ModuleInfo, error) {
 // Registry coordinates are authoritative; module()'s self-reported version does
 // not affect dependency discovery and can be computed in upstream sources.
 func parseModuleWithRegistryVersion(filename string, content []byte, registryVersion string) (*ModuleInfo, error) {
+	return parseModuleContent(filename, content, true, registryVersion)
+}
+
+// parseModuleContent is the one parser behind the exported entry points.
+// requireModule is false only for a root module, which Bazel lets omit module().
+func parseModuleContent(filename string, content []byte, requireModule bool, registryVersion string) (*ModuleInfo, error) {
 	f, err := build.ParseModule(filename, content)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", filename, err)
@@ -84,7 +104,7 @@ func parseModuleWithRegistryVersion(filename string, content []byte, registryVer
 			return nil, err
 		}
 	}
-	info, err := extractModuleInfo(f, registryVersion)
+	info, err := extractModuleInfo(f, registryVersion, requireModule)
 	if err != nil {
 		return nil, err
 	}
@@ -92,13 +112,14 @@ func parseModuleWithRegistryVersion(filename string, content []byte, registryVer
 }
 
 // extractModuleInfo extracts module information from parsed BUILD file.
+// requireModule makes a missing module() an error; Bazel allows that only in a root module.
 //
 // This function processes the AST to extract module metadata and dependencies,
 // implementing validation rules from Bazel's ModuleFileGlobals.
 //
 // Reference: ModuleFileGlobals.java
 // See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
-func extractModuleInfo(f *build.File, registryVersion string) (*ModuleInfo, error) {
+func extractModuleInfo(f *build.File, registryVersion string, requireModule bool) (*ModuleInfo, error) {
 	if err := validateDirectivePlacement(f); err != nil {
 		return nil, err
 	}
@@ -279,7 +300,7 @@ func extractModuleInfo(f *build.File, registryVersion string) (*ModuleInfo, erro
 		}
 	}
 
-	if !foundModule {
+	if requireModule && !foundModule {
 		return nil, fmt.Errorf("no module() declaration found")
 	}
 

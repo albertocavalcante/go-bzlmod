@@ -230,7 +230,7 @@ func parseLocalPathOverrideModule(path string) (*ModuleInfo, error) {
 	if info.IsDir() {
 		moduleFile = filepath.Join(path, "MODULE.bazel")
 	}
-	return parseModuleFile(moduleFile, true) // a non-root module skips dev_dependency includes
+	return parseModuleFile(moduleFile, true, true) // a non-root module skips dev_dependency includes
 }
 
 // loadSourceOverride keeps source acquisition at an explicit I/O boundary.

@@ -68,6 +68,14 @@ an array position. Multiple-version and unused-module views can contain several 
 name; use the graph's module keys for version-specific queries.
 
 Use `ParseModuleContent` or `ParseModuleFile` to extract declarations without registry resolution.
+Use `ParseRootModuleContent` for a user's own root `MODULE.bazel`: Bazel lets a root omit `module()`, and
+`Name` and `Version` are then empty. `ParseModuleContent` still rejects a missing `module()`.
+
+`FileSource` and `ContentSource` resolve a root as Bazel reads it, with or without `module()`. An empty or
+whitespace-only root therefore resolves to an empty graph instead of failing. `ParseModuleFile` and the
+MODULE.bazel of a `local_path_override` target still require `module()`. Unknown calls are ignored, so a
+misspelled `module()` in a root is not reported; Bazel reports it as an undefined name.
+
 Low-level AST and label packages now live in
 [`go-bzlmod-ast`](https://github.com/albertocavalcante/go-bzlmod-ast), not under this module's import path.
 
