@@ -1,6 +1,9 @@
 package gobzlmod
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Sentinel errors for common registry failures.
 var (
@@ -23,16 +26,25 @@ type UnsupportedInputError struct {
 	Directive string
 	Attribute string
 	Reason    string
+	// Line and Column locate the construct in the input, counting from 1.
+	// Both are zero when the position is not known.
+	Line, Column int
 }
 
 func (e *UnsupportedInputError) Error() string {
-	if e.Reason != "" {
-		return "unsupported MODULE.bazel input: " + e.Directive + ": " + e.Reason
+	var msg string
+	switch {
+	case e.Reason != "":
+		msg = "unsupported MODULE.bazel input: " + e.Directive + ": " + e.Reason
+	case e.Attribute != "":
+		msg = "unsupported MODULE.bazel input: " + e.Directive + "." + e.Attribute + " requires a literal value"
+	default:
+		msg = "unsupported MODULE.bazel directive: " + e.Directive
 	}
-	if e.Attribute != "" {
-		return "unsupported MODULE.bazel input: " + e.Directive + "." + e.Attribute + " requires a literal value"
+	if e.Line > 0 {
+		msg += fmt.Sprintf(" (line %d, column %d)", e.Line, e.Column)
 	}
-	return "unsupported MODULE.bazel directive: " + e.Directive
+	return msg
 }
 
 // Unwrap identifies unsupported static resolution inputs.

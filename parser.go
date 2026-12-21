@@ -142,7 +142,7 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 
 		funcName := buildutil.FuncName(call)
 		if funcName == directiveInclude {
-			return nil, &UnsupportedInputError{Directive: funcName}
+			return nil, unsupportedAt(call, UnsupportedInputError{Directive: funcName})
 		}
 		if err := validateLiteralArguments(call, funcName, registryVersion != ""); err != nil {
 			return nil, err
@@ -171,8 +171,8 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 				info.Version = registryVersion
 			}
 			info.CompatibilityLevel = buildutil.Int(call, attributeCompatibilityLevel)
-			if value, present, err := integerAttribute(call, attributeCompatibilityLevel); err != nil {
-				return nil, &UnsupportedInputError{Directive: funcName, Attribute: attributeCompatibilityLevel}
+			if value, present, at, err := integerAttribute(call, attributeCompatibilityLevel); err != nil {
+				return nil, unsupportedAt(at, UnsupportedInputError{Directive: funcName, Attribute: attributeCompatibilityLevel})
 			} else if present {
 				info.CompatibilityLevel = value
 			}
@@ -194,9 +194,9 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 		// See: https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileGlobals.java
 		case directiveBazelDep:
 			seenOtherDirective = true
-			maximum, maximumSet, err := integerAttribute(call, attributeMaxCompatibilityLevel)
+			maximum, maximumSet, at, err := integerAttribute(call, attributeMaxCompatibilityLevel)
 			if err != nil {
-				return nil, &UnsupportedInputError{Directive: funcName, Attribute: attributeMaxCompatibilityLevel}
+				return nil, unsupportedAt(at, UnsupportedInputError{Directive: funcName, Attribute: attributeMaxCompatibilityLevel})
 			}
 			dep := Dependency{
 				Name:                     buildutil.String(call, "name"),
@@ -307,7 +307,9 @@ func extractModuleInfo(f *build.File, registryVersion string, requireModule bool
 	return info, nil
 }
 
-func integerAttribute(call *build.CallExpr, name string) (value int, present bool, err error) {
+// integerAttribute reads an integer keyword argument. When it is present but
+// not a literal integer, err is set and at is the expression to blame.
+func integerAttribute(call *build.CallExpr, name string) (value int, present bool, at build.Expr, err error) {
 	for _, arg := range call.List {
 		assign, ok := arg.(*build.AssignExpr)
 		if !ok {
@@ -320,17 +322,17 @@ func integerAttribute(call *build.CallExpr, name string) (value int, present boo
 		literal, ok := assign.RHS.(*build.LiteralExpr)
 		if ok {
 			value, err = parseIntegerToken(literal.Token)
-			return value, true, err
+			return value, true, assign.RHS, err
 		}
 		if unary, ok := assign.RHS.(*build.UnaryExpr); ok && unary.Op == "-" {
 			if literal, ok := unary.X.(*build.LiteralExpr); ok {
 				value, err = parseIntegerToken("-" + literal.Token)
-				return value, true, err
+				return value, true, assign.RHS, err
 			}
 		}
-		return 0, true, fmt.Errorf("nonliteral integer attribute %s", name)
+		return 0, true, assign.RHS, fmt.Errorf("nonliteral integer attribute %s", name)
 	}
-	return 0, false, nil
+	return 0, false, nil, nil
 }
 
 // validateLiteralArguments rejects computed coordinates instead of turning
@@ -359,17 +361,17 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 	for _, arg := range call.List {
 		assign, ok := arg.(*build.AssignExpr)
 		if !ok || assign.Op != "=" {
-			return &UnsupportedInputError{Directive: directive, Reason: "only explicit keyword arguments are supported"}
+			return unsupportedAt(arg, UnsupportedInputError{Directive: directive, Reason: "only explicit keyword arguments are supported"})
 		}
 		name, ok := assign.LHS.(*build.Ident)
 		if !ok || seen[name.Name] {
-			return &UnsupportedInputError{Directive: directive, Reason: "keyword arguments must be unique identifiers"}
+			return unsupportedAt(arg, UnsupportedInputError{Directive: directive, Reason: "keyword arguments must be unique identifiers"})
 		}
 		seen[name.Name] = true
 		if directive == directiveBazelDep && name.Name == attributeDevDependency {
 			boolean, ok := assign.RHS.(*build.Ident)
 			if !ok || (boolean.Name != literalTrue && boolean.Name != literalFalse) {
-				return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
+				return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 			}
 		}
 		if directive == directiveModule && name.Name == attributeVersion && registryVersionKnown {
@@ -380,17 +382,17 @@ func validateLiteralArguments(call *build.CallExpr, directive string, registryVe
 				continue
 			}
 			if _, ok := assign.RHS.(*build.StringExpr); !ok {
-				return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
+				return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 			}
 		}
 		if slices.Contains(listsOnly, name.Name) {
 			list, ok := assign.RHS.(*build.ListExpr)
 			if !ok {
-				return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
+				return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 			}
 			for _, value := range list.List {
 				if _, ok := value.(*build.StringExpr); !ok {
-					return &UnsupportedInputError{Directive: directive, Attribute: name.Name}
+					return unsupportedAt(assign.RHS, UnsupportedInputError{Directive: directive, Attribute: name.Name})
 				}
 			}
 		}
@@ -431,7 +433,7 @@ func validateDirectivePlacement(f *build.File) error {
 					return
 				}
 			}
-			invalid = &UnsupportedInputError{Directive: ident.Name, Reason: "must be a direct top-level call; aliases and rebinding are unsupported"}
+			invalid = unsupportedAt(ident, UnsupportedInputError{Directive: ident.Name, Reason: "must be a direct top-level call; aliases and rebinding are unsupported"})
 		}
 	})
 	return invalid
@@ -450,4 +452,13 @@ func sha256Integrity(hexDigest string) string {
 		return ""
 	}
 	return "sha256-" + base64.StdEncoding.EncodeToString(digest)
+}
+
+// unsupportedAt completes u with where in the input the expression starts.
+func unsupportedAt(at build.Expr, u UnsupportedInputError) *UnsupportedInputError {
+	if at != nil {
+		start, _ := at.Span()
+		u.Line, u.Column = start.Line, start.LineRune
+	}
+	return &u
 }
