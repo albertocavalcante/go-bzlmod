@@ -81,6 +81,10 @@ computed, such as a loop that declares dependencies, is an `UnsupportedInputErro
 line and column, and the included file when the construct is in one; a value is never guessed. For a module from a
 registry, a comprehension that declares only dev dependencies and overrides is ignored, as Bazel ignores both there.
 
+`ResolvedSyntax` returns the syntax tree with that resolution applied to every argument of every top-level statement
+(use_repo and register_toolchains arguments, use_extension keywords and tag attributes included), for a reader of the
+tree such as go-bzlmod-ast's `ParseSyntax`. What is still computed after it is the reader's to report.
+
 `FileSource` and `ContentSource` resolve a root as Bazel reads it, with or without `module()`. An empty or
 whitespace-only root therefore resolves to an empty graph instead of failing. `ParseModuleFile` and the
 MODULE.bazel of a `local_path_override` target still require `module()`. Unknown calls are ignored, so a

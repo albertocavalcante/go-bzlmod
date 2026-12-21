@@ -97,6 +97,28 @@ func ParseRegistryModuleContent(content, version string) (*ModuleInfo, error) {
 	return parseModuleWithRegistryVersion("MODULE.bazel", []byte(content), version)
 }
 
+// ResolvedSyntax parses a MODULE.bazel into its syntax tree and replaces, in
+// every argument of every top-level statement, the names that were bound once
+// at the top level to a literal by that literal (see the README for what counts
+// as one). Positional arguments, as in use_repo(ext, REPO) and
+// register_toolchains(TOOLCHAIN), keyword arguments, the arguments of an
+// extension's tag calls and of a use_extension() inside another call are all
+// covered, and a replaced value starts where the name it replaces did, so
+// positions in the tree are positions in the file.
+//
+// The tree is the one this package's own parser reads, so a caller that reads
+// it too (go-bzlmod-ast's ParseSyntax) sees the same values as ParseModuleContent
+// does. Nothing is evaluated: what is still computed after resolution is still
+// computed, and it is the caller's to report. include() is not followed.
+func ResolvedSyntax(filename string, content []byte) (*build.File, error) {
+	f, err := build.ParseModule(filename, content)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", filename, err)
+	}
+	resolveTopLevelConstants(f)
+	return f, nil
+}
+
 func parseModule(filename string, content []byte) (*ModuleInfo, error) {
 	return parseModuleWithRegistryVersion(filename, content, "")
 }

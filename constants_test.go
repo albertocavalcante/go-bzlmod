@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/albertocavalcante/go-bzlmod-ast/third_party/buildtools/build"
 )
 
 // Bazel evaluates a MODULE.bazel as Starlark, so a name bound once at the top
@@ -307,5 +309,45 @@ bazel_dep(name = "real", version = "1")
 func TestParseRegistryModuleContentNeedsAVersion(t *testing.T) {
 	if _, err := ParseRegistryModuleContent("module(name = 'm', version = '1')\n", ""); err == nil {
 		t.Fatal("an empty version was accepted")
+	}
+}
+
+// Resolution covers every argument of every top-level statement, not only the
+// keywords of the directives that select versions, so a reader of the tree
+// sees the values Bazel sees.
+func TestResolvedSyntaxCoversPositionalAndTagArguments(t *testing.T) {
+	src := `
+REPO = "my_repo"
+TC = "//:toolchain"
+DEV = True
+NAME = "tag_name"
+ext = use_extension("//:e.bzl", "e", dev_dependency = DEV)
+ext.tag(name = NAME + "_1", labels = [NAME, "x"])
+use_repo(ext, REPO, "other")
+use_repo(use_extension("//:f.bzl", "f", dev_dependency = DEV), REPO)
+register_toolchains(TC, "//:other")
+[register_toolchains(TC + n) for n in ["a"]]
+`
+	f, err := ResolvedSyntax("MODULE.bazel", []byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, stmt := range f.Stmt {
+		out = append(out, build.FormatString(stmt))
+	}
+	// Layout is the formatter's; compare without whitespace and trailing commas.
+	text := strings.NewReplacer(",)", ")", ",]", "]").Replace(strings.NewReplacer(" ", "", "\n", "").Replace(strings.Join(out[4:], "\n")))
+	for _, want := range []string{
+		`dev_dependency=True`, `name="tag_name_1"`, `labels=["tag_name","x"]`,
+		`use_repo(ext,"my_repo","other")`, `"f",dev_dependency=True),"my_repo")`,
+		`register_toolchains("//:toolchain","//:other")`, `register_toolchains("//:toolchain"+n)`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("resolved tree lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "DEV") || strings.Contains(text, "NAME") || strings.Contains(text, "REPO") || strings.Contains(text, "TC") {
+		t.Errorf("an unresolved name remains:\n%s", text)
 	}
 }

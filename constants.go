@@ -40,27 +40,54 @@ func resolveTopLevelConstants(f *build.File) {
 	}
 	bound := bindingCounts(f)
 	constants := map[string]build.Expr{}
-	for _, stmt := range f.Stmt {
-		switch s := stmt.(type) {
-		case *build.AssignExpr:
-			name, ok := s.LHS.(*build.Ident)
-			if !ok || s.Op != "=" || bound[name.Name] != 1 {
-				continue
-			}
-			value := evalLiteral(s.RHS, constants)
-			if _, isList := value.(*build.ListExpr); value != nil && !isList {
-				constants[name.Name] = value
-			}
-		case *build.CallExpr:
-			for _, arg := range s.List {
-				if assign, ok := arg.(*build.AssignExpr); ok && assign.Op == "=" {
-					if value := evalLiteral(assign.RHS, constants); value != nil {
-						assign.RHS = atUse(value, assign.RHS)
-					}
+	for i := range f.Stmt {
+		if assign, ok := f.Stmt[i].(*build.AssignExpr); ok && assign.Op == "=" {
+			if name, ok := assign.LHS.(*build.Ident); ok && bound[name.Name] == 1 {
+				value := evalLiteral(assign.RHS, constants)
+				if _, isList := value.(*build.ListExpr); value != nil && !isList {
+					constants[name.Name] = value
+					continue
 				}
 			}
+			// Not a constant: what it computes may still use some, as in
+			// ext = use_extension("//:e.bzl", "e", dev_dependency = DEV).
+			resolveIn(&assign.RHS, constants)
+			continue
 		}
+		resolveIn(&f.Stmt[i], constants)
 	}
+}
+
+// resolveIn replaces, inside the expression in slot, every part that evaluates
+// to a literal by that literal, positional and keyword arguments alike. What it
+// leaves alone is where a name is not a value: the callee of a call, the
+// receiver of a method or attribute, the name of a keyword argument and the
+// variables of a comprehension.
+func resolveIn(slot *build.Expr, constants map[string]build.Expr) {
+	if value := evalLiteral(*slot, constants); value != nil {
+		*slot = atUse(value, *slot)
+		return
+	}
+	parent := *slot
+	build.WalkOnce(parent, func(child *build.Expr) {
+		switch p := parent.(type) {
+		case *build.CallExpr:
+			if *child == p.X {
+				return
+			}
+		case *build.AssignExpr:
+			if *child == p.LHS {
+				return
+			}
+		case *build.DotExpr:
+			return
+		case *build.ForClause:
+			if *child == p.Vars {
+				return
+			}
+		}
+		resolveIn(child, constants)
+	})
 }
 
 // hasStatementBazelRejects reports whether f has a statement that Bazel's
