@@ -143,7 +143,7 @@ func resolveInternal(ctx context.Context, moduleContent string, opts ResolutionO
 }
 
 func resolveContentRaw(ctx context.Context, moduleContent string, opts ResolutionOptions) (*ResolutionList, error) {
-	moduleInfo, err := ParseRootModuleContent(moduleContent)
+	moduleInfo, err := parseEvaluatedContent(ctx, "MODULE.bazel", []byte(moduleContent), "", false, !opts.IncludeDevDeps, false, opts.BazelVersion, opts.ModuleEvaluator)
 	if err != nil {
 		return nil, fmt.Errorf("parse module content: %w", err)
 	}
@@ -162,7 +162,7 @@ func ResolveFile(ctx context.Context, moduleFilePath string, opts ResolutionOpti
 }
 
 func resolveFileRaw(ctx context.Context, moduleFilePath string, opts ResolutionOptions) (*ResolutionList, error) {
-	moduleInfo, err := parseModuleFile(moduleFilePath, !opts.IncludeDevDeps, false)
+	moduleInfo, err := parseEvaluatedFile(ctx, moduleFilePath, !opts.IncludeDevDeps, false, opts.BazelVersion, opts.ModuleEvaluator)
 	if err != nil {
 		return nil, fmt.Errorf("parse module file: %w", err)
 	}
@@ -207,6 +207,9 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 	// Invalid input is unchanged by NormalizeVersion and rejected by the registry.
 	version = registry.NormalizeVersion(version)
 	reg := buildRegistry(opts)
+	cfg := registryEvaluationFor(opts)
+	cfg.rootName, cfg.rootVersion = name, version
+	configureRegistryEvaluator(reg, cfg)
 	resolver := &selectionResolver{registry: reg, options: opts}
 
 	// Fetch the module's MODULE.bazel from registry
@@ -242,6 +245,7 @@ func resolveModuleRaw(ctx context.Context, name, version string, opts Resolution
 	targetModule := ModuleToResolve{
 		Name:           name,
 		Version:        version,
+		Evaluated:      moduleInfo.Evaluated,
 		Registry:       registryURL,
 		Depth:          0,
 		Dependencies:   directDeps,

@@ -27,6 +27,13 @@ the explicit `rules_java` conflict fixture passed exact visible module and direc
 pinned BCR revision in default mode. Bazel 9.4.0 also passed the same fixture in `include_builtin`
 mode. The comparisons used `--cycles`, batch execution and a bounded JVM.
 
+The computed-declaration differential fixture requests `bazel_skylib` using a computed version.
+With the opt-in evaluator, exact visible module and direct-edge sets matched native Bazel 7.0.0,
+8.6.0 and 9.4.0 against the pinned BCR revision. The first two Go runs used the byte-verified
+registry archive. Bazel 9.4.0 required an additional `apple_support` coordinate outside that
+archive, and passed with both Go and Bazel using the full pinned registry. The native CI matrix
+checks all three releases against the full registry.
+
 Exact `MODULE.tools` configurations were verified against the tagged upstream source for 14 more
 stable releases through Bazel 9.4.0, bringing the configuration table to 51 tags. The 37-version saved
 matrix stays fixed to releases with native goldens. Select a newer version explicitly in live mode.
@@ -76,10 +83,14 @@ benchmark to the parent implementation, limiting it to 8 and 14 choices.
    newer tool configurations. Selected apparent repository aliases are represented on graph nodes
    and covered by focused version-selection regressions. The saved graphs cover two workspaces;
    a complete native release-matrix refresh and full BCR corpus run are separate validation tasks.
-2. Implement source acquisition and bounded Starlark evaluation behind explicit IO boundaries
-   ([#43](https://github.com/albertocavalcante/go-bzlmod/issues/43)).
-   `include()` is followed in files read from disk. Current unsupported selecting inputs return
-   `errors.ErrUnsupported`; extension-generated repositories are outside this graph.
+2. Extend source acquisition and computed-declaration coverage behind explicit IO boundaries
+   ([#43](https://github.com/albertocavalcante/go-bzlmod/issues/43)). `WithModuleEvaluator` adds an
+   optional fallback for unsupported static selecting inputs. The separate E2E module exercises
+   the bounded `starlark-go-bazel/modulefile` callback across computed root includes and transitive
+   registry declarations, including provenance and static graph equivalence. The native test
+   compares computed root declarations against Bazel 7.0.0, 8.6.0 and 9.4.0 when explicitly enabled.
+   Source acquisition for archive and git overrides and extension-generated repositories remain
+   outside this resolution graph.
 3. Automatic vendor and lockfile resolution modes remain reserved. A future lockfile integration
    must verify bytes before they drive transitive requests, preserve existing extension/unknown
    data, and commit updates atomically after all target checks succeed. Current non-default options

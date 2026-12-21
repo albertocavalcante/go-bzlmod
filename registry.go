@@ -92,6 +92,7 @@ func (e *RegistryError) Is(target error) bool {
 // For long-running processes, consider creating a new client periodically
 // to clear the cache, or use an external cache with TTL/eviction policies.
 type registryClient struct {
+	evaluation    registryEvaluation
 	baseURL       string
 	client        *http.Client
 	cache         sync.Map    // map[string]*ModuleInfo keyed by "name@version" (in-memory)
@@ -195,7 +196,11 @@ func (r *registryClient) fetchRegistryFile(ctx context.Context, path, moduleName
 		return nil, &RegistryError{StatusCode: resp.StatusCode, ModuleName: moduleName, Version: version, URL: url,
 			Retryable: resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout}
 	}
-	data, err := io.ReadAll(resp.Body)
+	reader := io.ReadAll
+	if strings.HasSuffix(path, "/MODULE.bazel") {
+		reader = readStaticModuleBytes
+	}
+	data, err := reader(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", urltext.Display(url), err)
 	}
@@ -443,7 +448,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	if r.externalCache != nil {
 		if data, found, err := r.externalCache.Get(ctx, moduleName, version); err == nil && found {
 			// Parse and validate the cached content
-			moduleInfo, err := parseRegistryModuleFile(moduleName, version, data)
+			moduleInfo, err := r.evaluation.parse(ctx, moduleName, version, data)
 			if err == nil {
 				logger.Debug("module cache hit (external)", "name", moduleName, "version", version)
 				// Store in in-memory cache for faster subsequent access
@@ -452,7 +457,10 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 				return moduleInfo, nil
 			}
 			logger.Debug("external cache contained invalid content", "name", moduleName, "version", version, "error", err)
-			// Cache contained invalid content, fall through to fetch
+			// Cache contained invalid content, fall through to fetch.
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 		}
 		// External cache error or miss, continue with registry fetch
 	}
@@ -468,7 +476,7 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 		return nil, err
 	}
 
-	moduleInfo, err := parseRegistryModuleFile(moduleName, version, data)
+	moduleInfo, err := r.evaluation.parse(ctx, moduleName, version, data)
 	if err != nil {
 		return nil, fmt.Errorf("parse module %s@%s: %w", moduleName, version, err)
 	}
@@ -485,19 +493,6 @@ func (r *registryClient) GetModuleFile(ctx context.Context, moduleName, version 
 	r.cache.Store(cacheKey, moduleInfo)
 	r.trace.record(url, data)
 	return moduleInfo, nil
-}
-
-// parseRegistryModuleFile ensures a registry response identifies the requested
-// module before it can enter either cache or dependency discovery.
-func parseRegistryModuleFile(name, version string, data []byte) (*ModuleInfo, error) {
-	info, err := parseModuleWithRegistryVersion("MODULE.bazel", data, version)
-	if err != nil {
-		return nil, err
-	}
-	if info.Name != name {
-		return nil, fmt.Errorf("module name %q does not match requested module %q", info.Name, name)
-	}
-	return info, nil
 }
 
 // GetModuleSource fetches the source.json file for a module version.

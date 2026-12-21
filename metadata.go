@@ -183,7 +183,7 @@ func metadataRegistryForModule(base Registry, module ModuleToResolve, opts Resol
 	if base.BaseURL() == module.Registry {
 		return base
 	}
-	return registryWithAllOptionsAndTrace(opts.HTTPClient, opts.Cache, opts.Timeout, opts.Logger, sharedRegistryFileTrace(base), module.Registry)
+	return resolutionRegistry(opts, sharedRegistryFileTrace(base), module.Registry)
 }
 
 // buildAllowedYankedSet creates a set from AllowYankedVersions for O(1) lookup.

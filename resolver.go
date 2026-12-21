@@ -120,14 +120,13 @@ func buildRegistry(opts ResolutionOptions) Registry {
 	if len(urls) == 0 {
 		urls = DefaultRegistries
 	}
-	return registryWithAllOptionsAndTrace(
-		opts.HTTPClient,
-		opts.Cache,
-		opts.Timeout,
-		opts.Logger,
-		newRegistryTraceIfEnabled(opts.TraceRegistryFiles),
-		urls...,
-	)
+	return resolutionRegistry(opts, newRegistryTraceIfEnabled(opts.TraceRegistryFiles), urls...)
+}
+
+func resolutionRegistry(opts ResolutionOptions, trace *registryFileTrace, urls ...string) Registry {
+	reg := registryWithAllOptionsAndTrace(opts.HTTPClient, opts.Cache, opts.Timeout, opts.Logger, trace, urls...)
+	configureRegistryEvaluator(reg, registryEvaluationFor(opts))
+	return reg
 }
 
 // Resolve performs dependency resolution using Bazel's selection algorithm.
@@ -297,6 +296,10 @@ func (r *selectionResolver) buildDepSpecs(deps []Dependency, isRoot bool, overri
 // override target, which may point directly at a MODULE.bazel file or at a
 // directory containing one.
 func parseLocalPathOverrideModule(path string) (*ModuleInfo, error) {
+	return parseLocalPathWithEvaluator(context.Background(), path, ResolutionOptions{})
+}
+
+func parseLocalPathWithEvaluator(ctx context.Context, path string, opts ResolutionOptions) (*ModuleInfo, error) {
 	moduleFile := path
 	info, err := os.Stat(path)
 	if err != nil {
@@ -305,7 +308,7 @@ func parseLocalPathOverrideModule(path string) (*ModuleInfo, error) {
 	if info.IsDir() {
 		moduleFile = filepath.Join(path, "MODULE.bazel")
 	}
-	return parseModuleFile(moduleFile, true, true) // a non-root module skips dev_dependency includes
+	return parseEvaluatedFile(ctx, moduleFile, true, true, opts.BazelVersion, opts.ModuleEvaluator) // a non-root module skips dev_dependency includes
 }
 
 // loadSourceOverride keeps source acquisition at an explicit I/O boundary.
@@ -314,7 +317,7 @@ func parseLocalPathOverrideModule(path string) (*ModuleInfo, error) {
 // https://github.com/bazelbuild/bazel/blob/9.3.3/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java#L747).
 // Only local paths are read here. With unfetched, a git or archive override
 // stands in as a module without dependencies and stubbed reports it.
-func (r *selectionResolver) loadSourceOverride(override Override) (info *ModuleInfo, stubbed bool, err error) {
+func (r *selectionResolver) loadSourceOverride(ctx context.Context, override Override) (info *ModuleInfo, stubbed bool, err error) {
 	if override.Type != overrideTypeLocalPath {
 		if r.options.UnfetchedSourceOverrides {
 			return &ModuleInfo{}, true, nil
@@ -324,7 +327,7 @@ func (r *selectionResolver) loadSourceOverride(override Override) (info *ModuleI
 	if override.Path == "" {
 		return nil, false, fmt.Errorf("local_path_override requires a nonempty path")
 	}
-	info, err = parseLocalPathOverrideModule(override.Path)
+	info, err = parseLocalPathWithEvaluator(ctx, override.Path, r.options)
 	if err != nil {
 		return nil, false, err
 	}
@@ -522,7 +525,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 			if override, ok := overrideMap[dep.Name]; ok {
 				switch override.Type {
 				case overrideTypeGit, overrideTypeLocalPath, overrideTypeArchive:
-					localModule, stubbed, err := r.loadSourceOverride(override)
+					localModule, stubbed, err := r.loadSourceOverride(ctx, override)
 					if err != nil {
 						cancel()
 						wg.Wait()
@@ -582,14 +585,7 @@ func (r *selectionResolver) buildDepGraph(ctx context.Context, rootModule *Modul
 				// Check if there's a registry override for this module.
 				registryToUse := r.registry
 				if override, ok := overrideMap[k.Name]; ok && override.Registry != "" {
-					registryToUse = registryWithAllOptionsAndTrace(
-						r.options.HTTPClient,
-						r.options.Cache,
-						r.options.Timeout,
-						r.options.Logger,
-						sharedRegistryFileTrace(r.registry),
-						override.Registry,
-					)
+					registryToUse = resolutionRegistry(r.options, sharedRegistryFileTrace(r.registry), override.Registry)
 				}
 				moduleInfo, err := r.fetchModuleWithProgress(ctx, registryToUse, k.Name, k.Version)
 				if err != nil {
@@ -776,7 +772,8 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 	}
 
 	resolved := &ResolutionList{
-		Modules: make([]ModuleToResolve, 0, len(sourceGraph)),
+		Modules:       make([]ModuleToResolve, 0, len(sourceGraph)),
+		RootEvaluated: rootModule.Evaluated,
 	}
 
 	for key, module := range sourceGraph {
@@ -820,10 +817,12 @@ func (r *selectionResolver) buildResult(ctx context.Context, result *selection.R
 		_, used := result.ResolvedGraph[key]
 		unused := !used
 		_, depsUnknown := r.unfetched[key.Name]
+		info := moduleInfoCache[key.Name+"@"+key.Version]
 
 		resolved.Modules = append(resolved.Modules, ModuleToResolve{
 			Name:           key.Name,
 			Version:        key.Version,
+			Evaluated:      info != nil && info.Evaluated,
 			Registry:       registryURL,
 			DevDependency:  isDevDep,
 			Dependencies:   dependencies,

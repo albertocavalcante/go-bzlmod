@@ -45,12 +45,16 @@ const maxIntegerTokenLen = 64
 //
 // The arguments of include() are left alone: Bazel's syntax check wants a
 // string literal label and True or False there, and a name is neither.
-func resolveTopLevelConstants(f *build.File) {
+func resolveTopLevelConstants(f *build.File) *UnsupportedInputError {
 	normalizeTopLevelCalls(f)
-	if hasStatementBazelRejects(f) {
-		return
+	bound, shadowed := bindingCounts(f)
+	if shadowed != nil {
+		return unsupportedAt(shadowed, UnsupportedInputError{Directive: shadowed.Name, Reason: "rebinding a predeclared constant requires evaluation"})
 	}
-	r := &resolver{constants: map[string]build.Expr{}, bound: bindingCounts(f), lists: map[*build.ListExpr]bool{}}
+	if hasStatementBazelRejects(f) {
+		return nil
+	}
+	r := &resolver{constants: map[string]build.Expr{}, bound: bound, lists: map[*build.ListExpr]bool{}}
 	for i := range f.Stmt {
 		if assign, ok := f.Stmt[i].(*build.AssignExpr); ok && assign.Op == "=" {
 			assign.RHS = r.fold(assign.RHS)
@@ -63,6 +67,7 @@ func resolveTopLevelConstants(f *build.File) {
 		}
 		f.Stmt[i] = r.fold(f.Stmt[i])
 	}
+	return nil
 }
 
 // maxResolvedBytes bounds the text built by one file's resolution in total.
@@ -122,13 +127,17 @@ func hasStatementBazelRejects(f *build.File) bool {
 
 // bindingCounts counts how often each name is bound anywhere in the file: by
 // assignment (also augmented, and tuple) or as a comprehension variable.
-func bindingCounts(f *build.File) map[string]int {
-	counts := map[string]int{}
+// It also identifies any binding that shadows a predeclared literal name.
+func bindingCounts(f *build.File) (counts map[string]int, shadowed *build.Ident) {
+	counts = map[string]int{}
 	var bindNames func(build.Expr)
 	bindNames = func(e build.Expr) {
 		switch e := e.(type) {
 		case *build.Ident:
 			counts[e.Name]++
+			if shadowed == nil && (e.Name == literalTrue || e.Name == literalFalse || e.Name == "None") {
+				shadowed = e
+			}
 		case *build.TupleExpr:
 			for _, x := range e.List {
 				bindNames(x)
@@ -155,7 +164,7 @@ func bindingCounts(f *build.File) map[string]int {
 			bindNames(x.Vars)
 		}
 	})
-	return counts
+	return counts, shadowed
 }
 
 // atUse returns value as a new node that spans where use does.
