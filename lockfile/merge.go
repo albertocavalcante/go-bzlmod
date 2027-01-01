@@ -92,9 +92,23 @@ func (l *Lockfile) Merge(other *Lockfile, opts MergeOptions) error {
 	for factID, fact := range other.Facts {
 		if _, exists := l.Facts[factID]; !exists || opts.Strategy == MergePreferNew {
 			l.Facts[factID] = slices.Clone(fact)
+			// The version describes these facts, so it moves with them.
+			l.setFactsVersion(factID, other.FactsVersions)
 		}
 	}
 	return nil
+}
+
+func (l *Lockfile) setFactsVersion(factID string, source map[string]int) {
+	version, ok := source[factID]
+	if !ok {
+		delete(l.FactsVersions, factID)
+		return
+	}
+	if l.FactsVersions == nil {
+		l.FactsVersions = make(map[string]int)
+	}
+	l.FactsVersions[factID] = version
 }
 
 // validateMerge checks all possible conflicts before modifying any map.
@@ -125,7 +139,8 @@ func (l *Lockfile) validateMerge(other *Lockfile, opts MergeOptions) error {
 		}
 	}
 	for factID, fact := range other.Facts {
-		if existing, exists := l.Facts[factID]; exists && !bytes.Equal(existing, fact) {
+		existing, exists := l.Facts[factID]
+		if exists && (!bytes.Equal(existing, fact) || l.FactsVersions[factID] != other.FactsVersions[factID]) {
 			return fmt.Errorf("fact conflict for %s", factID)
 		}
 	}

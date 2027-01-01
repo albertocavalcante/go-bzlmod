@@ -134,6 +134,7 @@ func marshalDeterministic(l *Lockfile) ([]byte, error) {
 		SelectedYankedVersions: sortedStringMap(l.SelectedYankedVersions),
 		ModuleExtensions:       sortedExtensions(l.ModuleExtensions),
 		Facts:                  sortedFacts(l.Facts),
+		FactsVersions:          l.FactsVersions,
 	}
 
 	var buf bytes.Buffer
@@ -153,6 +154,8 @@ type orderedLockfile struct {
 	SelectedYankedVersions orderedStringMap         `json:"selectedYankedVersions"`
 	ModuleExtensions       orderedExtensionMap      `json:"moduleExtensions"`
 	Facts                  orderedRawMessageMap     `json:"facts"`
+	// encoding/json already writes map keys in order.
+	FactsVersions map[string]int `json:"factsVersions,omitzero"`
 }
 
 // orderedNullableStringMap maintains insertion order for JSON marshaling.
