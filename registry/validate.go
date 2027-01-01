@@ -264,7 +264,7 @@ func ValidateMetadataJSON(data []byte) (*Metadata, error) {
 // This is a convenience function that unmarshals and validates in one step.
 func ValidateSourceJSON(data []byte) (*Source, error) {
 	var s Source
-	if err := unmarshalStrict(data, &s); err != nil {
+	if err := decodeSource(data, &s, unmarshalStrict); err != nil {
 		return nil, &FieldError{Message: fmt.Sprintf("invalid JSON: %v", err)}
 	}
 	if err := s.Validate(); err != nil {

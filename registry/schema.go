@@ -29,7 +29,7 @@ func (v *Validator) ValidateMetadata(data []byte) error {
 // ValidateSource validates JSON data against source.json schema rules.
 func (v *Validator) ValidateSource(data []byte) error {
 	var s Source
-	if err := unmarshalStrict(data, &s); err != nil {
+	if err := decodeSource(data, &s, unmarshalStrict); err != nil {
 		return fmt.Errorf("invalid JSON: %w", err)
 	}
 	return s.Validate()
