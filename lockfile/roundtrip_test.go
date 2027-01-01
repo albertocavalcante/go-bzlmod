@@ -41,6 +41,7 @@ func TestRecordedInputFixturesHoldTheLossyCases(t *testing.T) {
 		},
 		"v26_recorded_inputs.lock": {
 			`"recordedInputs"`, `ENV:GOBZLMOD_UNSET \\0`, `"ENV:GOBZLMOD_EMPTY "`, `"attributes": {}`,
+			`"moduleExtensionMetadata"`,
 		},
 	} {
 		data, err := os.ReadFile(filepath.Join("testdata", file))

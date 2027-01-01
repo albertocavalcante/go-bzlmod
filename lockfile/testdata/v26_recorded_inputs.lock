@@ -189,7 +189,7 @@
   "moduleExtensions": {
     "//:ext.bzl%ext": {
       "general": {
-        "bzlTransitiveDigest": "HklWuAY9HhUSQXK4USN/zY4ZluX1/KQ7Kt53e2vdEoE=",
+        "bzlTransitiveDigest": "NZcREDXu13jUECT8y43utKcjLP+w7uGZfBziRKa1vx0=",
         "usagesDigest": "J8OK1bS43DiOwUnFNIYjkdwZmlPv0huQoCyg367CILA=",
         "recordedInputs": [
           "ENV:GOBZLMOD_UNSET \\0",
@@ -202,6 +202,14 @@
             "repoRuleId": "@@//:ext.bzl%repo",
             "attributes": {}
           }
+        },
+        "moduleExtensionMetadata": {
+          "explicitRootModuleDirectDeps": [
+            "generated"
+          ],
+          "explicitRootModuleDirectDevDeps": [],
+          "useAllRepos": "NO",
+          "reproducible": false
         }
       }
     },
