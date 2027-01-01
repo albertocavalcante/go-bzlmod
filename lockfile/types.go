@@ -33,8 +33,8 @@ type Lockfile struct {
 	Facts map[string]json.RawMessage `json:"facts"`
 
 	// FactsVersions maps extension identifiers to the facts_version their
-	// Facts were written with. Bazel 9.4.0 writes it, and discards facts
-	// whose recorded version no longer matches; a missing entry means 0.
+	// Facts were written with. Lockfile version 28 has it. Bazel discards
+	// facts whose recorded version no longer matches; a missing entry means 0.
 	FactsVersions map[string]int `json:"factsVersions,omitzero"`
 }
 

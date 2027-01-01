@@ -17,6 +17,9 @@ func TestRoundTripKeepsEveryValueBazelWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(fixtures) == 0 {
+		t.Fatal("no lockfile fixtures found")
+	}
 	for _, path := range fixtures {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			data, err := os.ReadFile(path)
@@ -25,6 +28,49 @@ func TestRoundTripKeepsEveryValueBazelWrote(t *testing.T) {
 			}
 			assertRoundTripKeeps(t, data)
 		})
+	}
+}
+
+// The round trip only means something if the fixtures hold the values that
+// used to be lost. A regenerated fixture must keep them.
+func TestRecordedInputFixturesHoldTheLossyCases(t *testing.T) {
+	for file, cases := range map[string][]string{
+		"v18_recorded_inputs.lock": {
+			`"GOBZLMOD_UNSET": null`, `"GOBZLMOD_EMPTY": ""`, `"attributes": {}`,
+			`"recordedRepoMappingEntries": []`, `"moduleExtensionMetadata"`,
+		},
+		"v26_recorded_inputs.lock": {
+			`"recordedInputs"`, `ENV:GOBZLMOD_UNSET \\0`, `"ENV:GOBZLMOD_EMPTY "`, `"attributes": {}`,
+		},
+	} {
+		data, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range cases {
+			if !bytes.Contains(data, []byte(want)) {
+				t.Errorf("%s no longer holds %s", file, want)
+			}
+		}
+	}
+}
+
+func TestMergeIgnoresMetadataLayout(t *testing.T) {
+	withMetadata := func(metadata string) *Lockfile {
+		lf := New()
+		lf.ModuleExtensions["ext"] = ModuleExtensionEntry{"general": {
+			ModuleExtensionMetadata: json.RawMessage(metadata),
+		}}
+		return lf
+	}
+	strict := MergeOptions{Strategy: MergeErrorOnConflict}
+
+	merged := withMetadata(`{"reproducible":false}`)
+	if err := merged.Merge(withMetadata("{\r\n  \"reproducible\": false\r\n}"), strict); err != nil {
+		t.Errorf("layout alone conflicted: %v", err)
+	}
+	if err := merged.Merge(withMetadata(`{"reproducible":true}`), strict); err == nil {
+		t.Error("different metadata did not conflict")
 	}
 }
 

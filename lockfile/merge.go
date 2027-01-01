@@ -99,6 +99,24 @@ func (l *Lockfile) Merge(other *Lockfile, opts MergeOptions) error {
 	return nil
 }
 
+// sameExtensionData compares two evaluation states. The metadata is raw JSON,
+// so its layout, which says nothing, is left out of the comparison.
+func sameExtensionData(a, b ModuleExtensionData) bool {
+	a.ModuleExtensionMetadata = compactJSON(a.ModuleExtensionMetadata)
+	b.ModuleExtensionMetadata = compactJSON(b.ModuleExtensionMetadata)
+	return reflect.DeepEqual(a, b)
+}
+
+// compactJSON removes insignificant space. Invalid or absent input is
+// returned as it is.
+func compactJSON(raw json.RawMessage) json.RawMessage {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		return raw
+	}
+	return buf.Bytes()
+}
+
 func (l *Lockfile) setFactsVersion(factID string, source map[string]int) {
 	version, ok := source[factID]
 	if !ok {
@@ -133,7 +151,7 @@ func (l *Lockfile) validateMerge(other *Lockfile, opts MergeOptions) error {
 	}
 	for extID, entry := range other.ModuleExtensions {
 		for scope, data := range entry {
-			if existing, exists := l.ModuleExtensions[extID][scope]; exists && !reflect.DeepEqual(existing, data) {
+			if existing, exists := l.ModuleExtensions[extID][scope]; exists && !sameExtensionData(existing, data) {
 				return fmt.Errorf("module extension conflict for %s scope %s", extID, scope)
 			}
 		}
