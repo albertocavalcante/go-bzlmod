@@ -38,7 +38,11 @@ Reference: [`graph/query.go:185-218`](../graph/query.go#L185-L218)
 
 ### WhyIncluded
 
-Find all dependency chains that cause a module to be included:
+Find the dependency chains that cause a module to be included. `WhyIncluded`
+and `Explain` return at most 100 chains, the shortest first, because shared
+dependencies make the number of paths grow exponentially.
+`Explanation.MoreChains` reports that some were left out; `AllPathsLimit` does
+the same with a limit of your choice:
 
 ```go
 chains, err := g.WhyIncluded("protobuf")
@@ -214,7 +218,9 @@ Reference: [`graph/format.go:104-136`](../graph/format.go#L104-L136)
 
 ### ToText
 
-Human-readable tree format:
+Human-readable tree format. A module's dependencies are listed the first time
+it appears, and later places are marked `(*)`; an edge back to a module higher
+in the same branch is marked `(circular)`:
 
 ```go
 text := g.ToText()
@@ -229,9 +235,10 @@ fmt.Println(text)
 // Dependency Tree:
 // my_project@1.0.0
 // ├── rules_go@0.50.1
-// │   ├── protobuf@3.19.2
-// │   └── ...
+// │   └── protobuf@3.19.2
+// │       └── ...
 // └── gazelle@0.40.0
+//     └── protobuf@3.19.2 (*)
 ```
 
 Reference: [`graph/format.go:138-174`](../graph/format.go#L138-L174)
