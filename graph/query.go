@@ -412,7 +412,13 @@ func (g *Graph) sortedDependencies(key ModuleKey) []ModuleKey {
 	return slices.Compact(deps)
 }
 
-// Explain returns a detailed explanation of why a module is at its current version.
+// maxDependencyChains is the most chains Explain and WhyIncluded return. The
+// number of paths to a module grows exponentially with shared dependencies.
+const maxDependencyChains = 100
+
+// Explain returns a detailed explanation of why a module is at its current
+// version. DependencyChains holds at most 100 paths, the shortest first, and
+// MoreChains reports that others were left out.
 func (g *Graph) Explain(moduleName string) (*Explanation, error) {
 	node := g.GetByName(moduleName)
 	if node == nil {
@@ -424,8 +430,9 @@ func (g *Graph) Explain(moduleName string) (*Explanation, error) {
 		Selection: node.Selection,
 	}
 
-	// Find all paths from root to this module
-	paths := g.AllPaths(g.Root, node.Key)
+	// Find the paths from root to this module
+	paths, complete := g.AllPathsLimit(g.Root, node.Key, maxDependencyChains)
+	explanation.MoreChains = !complete
 	for _, path := range paths {
 		chain := DependencyChain{
 			Path: path,
@@ -473,14 +480,16 @@ func (g *Graph) buildRequestSummary(node *Node) string {
 	)
 }
 
-// WhyIncluded returns all dependency chains that cause a module to be included.
+// WhyIncluded returns the dependency chains that cause a module to be
+// included: at most 100, the shortest first. AllPathsLimit reports whether
+// there are more.
 func (g *Graph) WhyIncluded(moduleName string) ([]DependencyChain, error) {
 	node := g.GetByName(moduleName)
 	if node == nil {
 		return nil, fmt.Errorf("module %q not found in graph", moduleName)
 	}
 
-	paths := g.AllPaths(g.Root, node.Key)
+	paths, _ := g.AllPathsLimit(g.Root, node.Key, maxDependencyChains)
 	chains := make([]DependencyChain, len(paths))
 	for i, path := range paths {
 		chains[i] = DependencyChain{Path: path}

@@ -106,8 +106,12 @@ type Explanation struct {
 	// Selection explains how the version was selected.
 	Selection *SelectionInfo
 
-	// DependencyChains shows all paths from the root to this module.
+	// DependencyChains shows paths from the root to this module, at most 100
+	// of them, the shortest first.
 	DependencyChains []DependencyChain
+
+	// MoreChains is true if DependencyChains leaves some paths out.
+	MoreChains bool
 
 	// RequestSummary summarizes all version requests for this module.
 	RequestSummary string

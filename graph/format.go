@@ -145,13 +145,16 @@ func (g *Graph) ToText() string {
 
 	// Print tree from root
 	buf.WriteString("Dependency Tree:\n")
-	visited := make(map[ModuleKey]bool)
-	g.printTree(&buf, g.Root, "", true, true, visited)
+	g.printTree(&buf, g.Root, "", true, true, make(map[ModuleKey]bool), make(map[ModuleKey]bool))
 
 	return buf.String()
 }
 
-func (g *Graph) printTree(buf *bytes.Buffer, key ModuleKey, prefix string, isLast, isRoot bool, visited map[ModuleKey]bool) {
+// printTree writes key and the tree below it. A module's dependencies are
+// written the first time it appears; later places are marked "(*)", so the
+// output stays in proportion to the graph, not to the number of paths in it.
+// onPath holds the modules above key, and expanded those already written out.
+func (g *Graph) printTree(buf *bytes.Buffer, key ModuleKey, prefix string, isLast, isRoot bool, onPath, expanded map[ModuleKey]bool) {
 	// Print current node
 	connector := "├── "
 	if isLast {
@@ -168,18 +171,22 @@ func (g *Graph) printTree(buf *bytes.Buffer, key ModuleKey, prefix string, isLas
 		buf.WriteString(" (dev)")
 	}
 
-	if visited[key] {
+	switch {
+	case onPath[key]:
 		buf.WriteString(" (circular)\n")
+		return
+	case expanded[key] && node != nil && len(node.Dependencies) > 0:
+		buf.WriteString(" (*)\n")
 		return
 	}
 	buf.WriteString("\n")
 
-	visited[key] = true
-	defer func() { visited[key] = false }()
-
 	if node == nil {
 		return
 	}
+	expanded[key] = true
+	onPath[key] = true
+	defer delete(onPath, key)
 
 	// Print children
 	for i, dep := range node.Dependencies {
@@ -192,7 +199,7 @@ func (g *Graph) printTree(buf *bytes.Buffer, key ModuleKey, prefix string, isLas
 				childPrefix += "│   "
 			}
 		}
-		g.printTree(buf, dep, childPrefix, isLastChild, false, visited)
+		g.printTree(buf, dep, childPrefix, isLastChild, false, onPath, expanded)
 	}
 }
 
@@ -240,6 +247,9 @@ func (g *Graph) ToExplainText(moduleName string) (string, error) {
 		buf.WriteString("\nDependency Chains (paths from root):\n")
 		for i, chain := range explanation.DependencyChains {
 			fmt.Fprintf(&buf, "  %d. %s\n", i+1, chain.String())
+		}
+		if explanation.MoreChains {
+			fmt.Fprintf(&buf, "  More paths exist; these are the %d shortest.\n", len(explanation.DependencyChains))
 		}
 	}
 
