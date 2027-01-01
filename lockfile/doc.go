@@ -45,6 +45,6 @@
 //
 // # Compatibility
 //
-// This package targets lockfile version 26 (Bazel 7.x/8.x). Older versions
+// This package targets lockfile version 26 (Bazel 9.0.x-9.1.x). Older versions
 // may have different schemas and are not fully supported.
 package lockfile

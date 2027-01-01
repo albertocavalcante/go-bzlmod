@@ -25,9 +25,8 @@ import "fmt"
 //	| 8.8.x-8.9.x   | 28               |                                    |
 //	| 9.0.x-9.1.x   | 26               | Uses even numbers on master        |
 //	| 9.2.x-9.4.x   | 28               |                                    |
-//	| master (10.x) | 26               | Development branch                 |
 //
-// Gap versions (2, 4-5, 7-10, 12, 14-15, 17, 19-23, 25) were used during
+// Gap versions (2, 4-5, 7-10, 12, 14-15, 17, 19-23, 25, 27) were used during
 // development but never appeared in any released Bazel version.
 //
 // Note on version numbering:
@@ -171,7 +170,8 @@ const (
 	// VersionBazel9 is the lockfile version for Bazel 9.0.0.
 	VersionBazel9 = 26
 
-	// versionLatest is written by Bazel 8.8.0 and by Bazel 9.2.0 and later.
+	// versionLatest is written by Bazel 8.8.0 and later 8.x releases, and by
+	// 9.2.0 and later.
 	versionLatest = 28
 )
 
@@ -180,7 +180,8 @@ func LatestLTSVersion() int {
 	return VersionBazel8LTS
 }
 
-// LatestVersion returns the most recent known lockfile version.
+// LatestVersion returns the most recent known lockfile version. It can be
+// newer than CurrentVersion, which New writes.
 func LatestVersion() int {
 	return versionLatest
 }

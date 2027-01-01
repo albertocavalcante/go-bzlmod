@@ -2,6 +2,8 @@ package lockfile
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/albertocavalcante/go-bzlmod/bazeltools"
@@ -58,16 +60,16 @@ func TestLockfileVersionForBazel(t *testing.T) {
 		{8, 4, 2, 18},
 		{8, 5, 0, 24},
 		{8, 5, 1, 24},
-
-		// Bazel 9.x
-		{9, 0, 0, 26},
 		{8, 6, 0, 24},
 		{8, 7, 0, 24},
 		{8, 9, 0, 28},
+		{7, 7, 3, 13},
+
+		// Bazel 9.x
+		{9, 0, 0, 26},
 		{9, 1, 1, 26},
 		{9, 2, 0, 28},
 		{9, 4, 0, 28},
-		{7, 7, 3, 13},
 
 		// Unknown versions
 		{5, 0, 0, -1},
@@ -256,5 +258,17 @@ func TestEverySupportedBazelVersionHasALockfileVersion(t *testing.T) {
 		if LockfileVersionForBazel(major, minor, patch) == -1 {
 			t.Errorf("no lockfile version for Bazel %s", release)
 		}
+	}
+}
+
+// KnownLockfileVersions and LatestVersion are written by hand, so they must be
+// held to the table.
+func TestKnownAndLatestVersionsFollowTheTable(t *testing.T) {
+	versions := slices.Sorted(maps.Keys(VersionMapping))
+	if got := KnownLockfileVersions(); !slices.Equal(got, versions) {
+		t.Errorf("KnownLockfileVersions() = %v, want %v", got, versions)
+	}
+	if got, want := LatestVersion(), slices.Max(versions); got != want {
+		t.Errorf("LatestVersion() = %d, want %d", got, want)
 	}
 }
