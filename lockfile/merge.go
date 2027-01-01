@@ -92,9 +92,41 @@ func (l *Lockfile) Merge(other *Lockfile, opts MergeOptions) error {
 	for factID, fact := range other.Facts {
 		if _, exists := l.Facts[factID]; !exists || opts.Strategy == MergePreferNew {
 			l.Facts[factID] = slices.Clone(fact)
+			// The version describes these facts, so it moves with them.
+			l.setFactsVersion(factID, other.FactsVersions)
 		}
 	}
 	return nil
+}
+
+// sameExtensionData compares two evaluation states. The metadata is raw JSON,
+// so its layout, which says nothing, is left out of the comparison.
+func sameExtensionData(a, b ModuleExtensionData) bool {
+	a.ModuleExtensionMetadata = compactJSON(a.ModuleExtensionMetadata)
+	b.ModuleExtensionMetadata = compactJSON(b.ModuleExtensionMetadata)
+	return reflect.DeepEqual(a, b)
+}
+
+// compactJSON removes insignificant space. Invalid or absent input is
+// returned as it is.
+func compactJSON(raw json.RawMessage) json.RawMessage {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		return raw
+	}
+	return buf.Bytes()
+}
+
+func (l *Lockfile) setFactsVersion(factID string, source map[string]int) {
+	version, ok := source[factID]
+	if !ok {
+		delete(l.FactsVersions, factID)
+		return
+	}
+	if l.FactsVersions == nil {
+		l.FactsVersions = make(map[string]int)
+	}
+	l.FactsVersions[factID] = version
 }
 
 // validateMerge checks all possible conflicts before modifying any map.
@@ -119,13 +151,14 @@ func (l *Lockfile) validateMerge(other *Lockfile, opts MergeOptions) error {
 	}
 	for extID, entry := range other.ModuleExtensions {
 		for scope, data := range entry {
-			if existing, exists := l.ModuleExtensions[extID][scope]; exists && !reflect.DeepEqual(existing, data) {
+			if existing, exists := l.ModuleExtensions[extID][scope]; exists && !sameExtensionData(existing, data) {
 				return fmt.Errorf("module extension conflict for %s scope %s", extID, scope)
 			}
 		}
 	}
 	for factID, fact := range other.Facts {
-		if existing, exists := l.Facts[factID]; exists && !bytes.Equal(existing, fact) {
+		existing, exists := l.Facts[factID]
+		if exists && (!bytes.Equal(existing, fact) || l.FactsVersions[factID] != other.FactsVersions[factID]) {
 			return fmt.Errorf("fact conflict for %s", factID)
 		}
 	}

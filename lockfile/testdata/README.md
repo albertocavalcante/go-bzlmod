@@ -14,6 +14,11 @@ nested `general` key that Bazel does not emit).
 | `v18_bazel_gazelle.lock` | 18               | `github.com/bazel-contrib/bazel-gazelle` (snapshot) |
 | `v26_bazel.lock`         | 26               | `github.com/bazelbuild/bazel` (snapshot)            |
 
+`v18_recorded_inputs.lock` and `v26_recorded_inputs.lock` were written by Bazel
+8.4.2 and 9.0.0 for a throwaway workspace whose extension reads an unset and an
+empty environment variable, a file and a directory, and declares a repository
+without attributes. The round-trip test depends on those cases.
+
 The four versions span every meaningful schema increment between
 Bazel 6.x and the latest Bazel 9 / rolling. If you're adding a new
 schema version, add a fixture from a real project pinning that
