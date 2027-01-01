@@ -129,6 +129,29 @@ func resolutionRegistry(opts ResolutionOptions, trace *registryFileTrace, urls .
 	return reg
 }
 
+// validateRootOverrides rejects the overrides that Bazel rejects while it
+// evaluates the root module file. Overrides of other modules are ignored.
+//
+// Reference: ModuleThreadContext.addOverride,
+// ModuleFileGlobals.multipleVersionOverride and ModuleFileFunction, Bazel 9.0.0
+// https://github.com/bazelbuild/bazel/blob/9.0.0/src/main/java/com/google/devtools/build/lib/bazel/bzlmod/ModuleFileFunction.java
+func validateRootOverrides(root *ModuleInfo) error {
+	overridden := make(map[string]bool, len(root.Overrides))
+	for _, override := range root.Overrides {
+		if override.Type == overrideTypeMultiple && len(override.Versions) < 2 {
+			return &BadModuleError{Message: "multiple_version_override() must specify at least 2 versions"}
+		}
+		if overridden[override.ModuleName] {
+			return &BadModuleError{Message: fmt.Sprintf("multiple overrides for dep %s found", override.ModuleName)}
+		}
+		overridden[override.ModuleName] = true
+	}
+	if root.Name != "" && overridden[root.Name] {
+		return &BadModuleError{Message: fmt.Sprintf("invalid override for the root module found: %s", root.Name)}
+	}
+	return nil
+}
+
 // Resolve performs dependency resolution using Bazel's selection algorithm.
 // It returns a ResolutionList with the resolved modules and optionally an
 // unpruned view for debugging.
@@ -140,6 +163,9 @@ func (r *selectionResolver) Resolve(ctx context.Context, rootModule *ModuleInfo)
 	rootCopy := *rootModule
 	rootCopy.Version = registrytypes.NormalizeVersion(rootCopy.Version)
 	rootModule = &rootCopy
+	if err := validateRootOverrides(rootModule); err != nil {
+		return nil, err
+	}
 	if err := validateOverrideRegistries(rootModule.Overrides); err != nil {
 		return nil, err
 	}
