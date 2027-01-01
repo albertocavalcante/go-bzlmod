@@ -1,6 +1,11 @@
 package registry
 
-import "github.com/albertocavalcante/go-bzlmod/internal/compat"
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/albertocavalcante/go-bzlmod/internal/compat"
+)
 
 // Metadata represents the metadata.json file for a module in the registry.
 // This matches the BCR metadata.schema.json specification.
@@ -70,7 +75,12 @@ type Source struct {
 	Patches map[string]string `json:"patches,omitempty"`
 
 	// PatchStrip is the number of leading path components to strip from patch paths.
+	// A numeric string is accepted too, as Bazel accepts it.
 	PatchStrip int `json:"patch_strip,omitempty"`
+
+	// ArchiveType is the archive format, such as "tgz", for a URL whose file
+	// extension does not tell it.
+	ArchiveType string `json:"archive_type,omitempty"`
 
 	// Overlay maps destination paths to source paths for overlay files.
 	Overlay map[string]string `json:"overlay,omitempty"`
@@ -115,6 +125,42 @@ type Source struct {
 
 	// DocsURL points to documentation for the module.
 	DocsURL string `json:"docs_url,omitempty"`
+}
+
+// UnmarshalJSON decodes source.json. It accepts patch_strip as a number or a
+// numeric string: Bazel does, and the Bazel Central Registry has both.
+func (s *Source) UnmarshalJSON(data []byte) error {
+	return decodeSource(data, s, json.Unmarshal)
+}
+
+// decodeSource decodes data into s with the given unmarshal function, which
+// decides how strict to be about the other fields.
+func decodeSource(data []byte, s *Source, unmarshal func([]byte, any) error) error {
+	// source has Source's fields but not its UnmarshalJSON method.
+	type source Source
+	wire := struct {
+		*source
+		PatchStrip json.RawMessage `json:"patch_strip"`
+	}{source: (*source)(s)}
+	if err := unmarshal(data, &wire); err != nil {
+		return err
+	}
+	if len(wire.PatchStrip) == 0 || string(wire.PatchStrip) == "null" {
+		return nil
+	}
+
+	number := wire.PatchStrip
+	if number[0] == '"' {
+		var text string
+		if err := json.Unmarshal(number, &text); err != nil {
+			return fmt.Errorf("patch_strip: %w", err)
+		}
+		number = []byte(text)
+	}
+	if err := json.Unmarshal(number, &s.PatchStrip); err != nil {
+		return fmt.Errorf("patch_strip: %s is not an integer", wire.PatchStrip)
+	}
+	return nil
 }
 
 // RegistryConfig represents the bazel_registry.json file at the registry root.
