@@ -3,6 +3,7 @@ package registry
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"github.com/albertocavalcante/go-bzlmod/internal/compat"
 )
@@ -129,6 +130,9 @@ type Source struct {
 
 // UnmarshalJSON decodes source.json. It accepts patch_strip as a number or a
 // numeric string: Bazel does, and the Bazel Central Registry has both.
+//
+// A type that embeds Source inherits this method, and a Decoder's
+// DisallowUnknownFields does not reach it; ValidateSourceJSON is strict.
 func (s *Source) UnmarshalJSON(data []byte) error {
 	return decodeSource(data, s, json.Unmarshal)
 }
@@ -149,17 +153,17 @@ func decodeSource(data []byte, s *Source, unmarshal func([]byte, any) error) err
 		return nil
 	}
 
-	number := wire.PatchStrip
-	if number[0] == '"' {
-		var text string
-		if err := json.Unmarshal(number, &text); err != nil {
+	text := string(wire.PatchStrip)
+	if wire.PatchStrip[0] == '"' {
+		if err := json.Unmarshal(wire.PatchStrip, &text); err != nil {
 			return fmt.Errorf("patch_strip: %w", err)
 		}
-		number = []byte(text)
 	}
-	if err := json.Unmarshal(number, &s.PatchStrip); err != nil {
+	strip, err := strconv.Atoi(text)
+	if err != nil {
 		return fmt.Errorf("patch_strip: %s is not an integer", wire.PatchStrip)
 	}
+	s.PatchStrip = strip
 	return nil
 }
 

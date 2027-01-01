@@ -51,7 +51,7 @@ func TestSourcePatchStripForms(t *testing.T) {
 	}
 	for _, input := range []string{
 		`{"patch_strip":"one"}`, `{"patch_strip":""}`, `{"patch_strip":1.5}`,
-		`{"patch_strip":true}`, `{"patch_strip":[1]}`,
+		`{"patch_strip":true}`, `{"patch_strip":[1]}`, `{"patch_strip":"null"}`,
 	} {
 		var source Source
 		if err := json.Unmarshal([]byte(input), &source); err == nil {
@@ -67,7 +67,10 @@ func TestSourceValidationStaysStrict(t *testing.T) {
 		`{"url":"https://example.com/a.tgz","integrity":"sha256-x"} {}`,
 	} {
 		if _, err := ValidateSourceJSON([]byte(input)); err == nil {
-			t.Errorf("%s: accepted", input)
+			t.Errorf("ValidateSourceJSON(%s): accepted", input)
+		}
+		if err := NewValidator().ValidateSource([]byte(input)); err == nil {
+			t.Errorf("ValidateSource(%s): accepted", input)
 		}
 	}
 }
