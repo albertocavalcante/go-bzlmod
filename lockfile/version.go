@@ -21,11 +21,12 @@ import "fmt"
 //	| 7.5.x-7.7.x   | 13               | Uses odd numbers on 7.x branch     |
 //	| 8.0.x         | 16               | LTS release                        |
 //	| 8.1.x-8.4.x   | 18               |                                    |
-//	| 8.5.x         | 24               |                                    |
-//	| 9.0.x         | 26               | Uses even numbers on master        |
-//	| master (10.x) | 26               | Development branch                 |
+//	| 8.5.x-8.7.x   | 24               |                                    |
+//	| 8.8.x-8.9.x   | 28               |                                    |
+//	| 9.0.x-9.1.x   | 26               | Uses even numbers on master        |
+//	| 9.2.x-9.4.x   | 28               |                                    |
 //
-// Gap versions (2, 4-5, 7-10, 12, 14-15, 17, 19-23, 25) were used during
+// Gap versions (2, 4-5, 7-10, 12, 14-15, 17, 19-23, 25, 27) were used during
 // development but never appeared in any released Bazel version.
 //
 // Note on version numbering:
@@ -59,15 +60,17 @@ var VersionMapping = map[int][]BazelVersion{
 	// Bazel 7.2.x-7.4.x: Incremental lockfile format
 	11: {{7, 2, 0}, {7, 2, 1}, {7, 3, 0}, {7, 3, 1}, {7, 3, 2}, {7, 4, 0}, {7, 4, 1}},
 	// Bazel 7.5.x-7.7.x
-	13: {{7, 5, 0}, {7, 6, 0}, {7, 6, 1}, {7, 6, 2}, {7, 7, 0}, {7, 7, 1}},
+	13: {{7, 5, 0}, {7, 6, 0}, {7, 6, 1}, {7, 6, 2}, {7, 7, 0}, {7, 7, 1}, {7, 7, 2}, {7, 7, 3}},
 	// Bazel 8.0.x (LTS)
 	16: {{8, 0, 0}, {8, 0, 1}},
 	// Bazel 8.1.x-8.4.x
 	18: {{8, 1, 0}, {8, 1, 1}, {8, 2, 0}, {8, 2, 1}, {8, 3, 0}, {8, 3, 1}, {8, 4, 0}, {8, 4, 1}, {8, 4, 2}},
-	// Bazel 8.5.x
-	24: {{8, 5, 0}, {8, 5, 1}},
-	// Bazel 9.0.x
-	26: {{9, 0, 0}},
+	// Bazel 8.5.x-8.7.x
+	24: {{8, 5, 0}, {8, 5, 1}, {8, 6, 0}, {8, 7, 0}},
+	// Bazel 9.0.x-9.1.x
+	26: {{9, 0, 0}, {9, 0, 1}, {9, 0, 2}, {9, 1, 0}, {9, 1, 1}},
+	// Bazel 8.8.x-8.9.x and 9.2.x-9.4.x
+	28: {{8, 8, 0}, {8, 8, 1}, {8, 8, 2}, {8, 9, 0}, {9, 2, 0}, {9, 3, 0}, {9, 3, 1}, {9, 3, 2}, {9, 3, 3}, {9, 4, 0}},
 }
 
 // LockfileVersionForBazel returns the expected lockfile version for a Bazel release.
@@ -92,7 +95,7 @@ func BazelVersionsForLockfile(version int) []BazelVersion {
 
 // KnownLockfileVersions returns all known lockfile versions in ascending order.
 func KnownLockfileVersions() []int {
-	return []int{1, 3, 6, 11, 13, 16, 18, 24, 26}
+	return []int{1, 3, 6, 11, 13, 16, 18, 24, 26, 28}
 }
 
 // VersionInfo provides detailed information about a lockfile version.
@@ -152,6 +155,8 @@ func GetVersionInfo(version int) *VersionInfo {
 		info.Features = []string{"Enhanced module extension caching"}
 	case 26:
 		info.Features = []string{"Hidden lockfile support", "Recorded inputs preservation"}
+	case 28:
+		info.Features = []string{"Facts versions"}
 	}
 
 	return info
@@ -164,6 +169,10 @@ const (
 
 	// VersionBazel9 is the lockfile version for Bazel 9.0.0.
 	VersionBazel9 = 26
+
+	// versionLatest is written by Bazel 8.8.0 and later 8.x releases, and by
+	// 9.2.0 and later.
+	versionLatest = 28
 )
 
 // LatestLTSVersion returns the lockfile version for the latest LTS Bazel release.
@@ -171,9 +180,10 @@ func LatestLTSVersion() int {
 	return VersionBazel8LTS
 }
 
-// LatestVersion returns the most recent known lockfile version.
+// LatestVersion returns the most recent known lockfile version. It can be
+// newer than CurrentVersion, which New writes.
 func LatestVersion() int {
-	return VersionBazel9
+	return versionLatest
 }
 
 // IsExactMatchRequired returns true because Bazel requires exact version matching.

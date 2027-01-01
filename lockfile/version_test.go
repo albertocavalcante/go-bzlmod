@@ -2,7 +2,11 @@ package lockfile
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
+
+	"github.com/albertocavalcante/go-bzlmod/bazeltools"
 )
 
 func TestLockfileVersionForBazel(t *testing.T) {
@@ -56,9 +60,16 @@ func TestLockfileVersionForBazel(t *testing.T) {
 		{8, 4, 2, 18},
 		{8, 5, 0, 24},
 		{8, 5, 1, 24},
+		{8, 6, 0, 24},
+		{8, 7, 0, 24},
+		{8, 9, 0, 28},
+		{7, 7, 3, 13},
 
 		// Bazel 9.x
 		{9, 0, 0, 26},
+		{9, 1, 1, 26},
+		{9, 2, 0, 28},
+		{9, 4, 0, 28},
 
 		// Unknown versions
 		{5, 0, 0, -1},
@@ -82,16 +93,17 @@ func TestBazelVersionsForLockfile(t *testing.T) {
 		version   int
 		wantCount int
 	}{
-		{1, 5},  // 6.2.0, 6.2.1, 6.3.0, 6.3.1, 6.3.2
-		{3, 6},  // 6.4.0, 6.5.0, 6.6.0, 7.0.0, 7.0.1, 7.0.2
-		{6, 3},  // 7.1.0, 7.1.1, 7.1.2
-		{11, 7}, // 7.2.0, 7.2.1, 7.3.0, 7.3.1, 7.3.2, 7.4.0, 7.4.1
-		{13, 6}, // 7.5.0, 7.6.0, 7.6.1, 7.6.2, 7.7.0, 7.7.1
-		{16, 2}, // 8.0.0, 8.0.1
-		{18, 9}, // 8.1.0, 8.1.1, 8.2.0, 8.2.1, 8.3.0, 8.3.1, 8.4.0, 8.4.1, 8.4.2
-		{24, 2}, // 8.5.0, 8.5.1
-		{26, 1}, // 9.0.0
-		{99, 0}, // Unknown
+		{1, 5},   // 6.2.0, 6.2.1, 6.3.0, 6.3.1, 6.3.2
+		{3, 6},   // 6.4.0, 6.5.0, 6.6.0, 7.0.0, 7.0.1, 7.0.2
+		{6, 3},   // 7.1.0, 7.1.1, 7.1.2
+		{11, 7},  // 7.2.0, 7.2.1, 7.3.0, 7.3.1, 7.3.2, 7.4.0, 7.4.1
+		{13, 8},  // 7.5.0-7.7.3
+		{16, 2},  // 8.0.0, 8.0.1
+		{18, 9},  // 8.1.0, 8.1.1, 8.2.0, 8.2.1, 8.3.0, 8.3.1, 8.4.0, 8.4.1, 8.4.2
+		{24, 4},  // 8.5.0-8.7.0
+		{26, 5},  // 9.0.0-9.1.1
+		{28, 10}, // 8.8.0-8.9.0, 9.2.0-9.4.0
+		{99, 0},  // Unknown
 	}
 
 	for _, tt := range tests {
@@ -145,7 +157,7 @@ func TestKnownLockfileVersions(t *testing.T) {
 	}
 
 	// Should include expected versions
-	expected := map[int]bool{1: true, 3: true, 6: true, 11: true, 13: true, 16: true, 18: true, 24: true, 26: true}
+	expected := map[int]bool{1: true, 3: true, 6: true, 11: true, 13: true, 16: true, 18: true, 24: true, 26: true, 28: true}
 	for _, v := range versions {
 		delete(expected, v)
 	}
@@ -155,8 +167,8 @@ func TestKnownLockfileVersions(t *testing.T) {
 }
 
 func TestLatestVersions(t *testing.T) {
-	if LatestVersion() != 26 {
-		t.Errorf("LatestVersion() = %d, want 26", LatestVersion())
+	if LatestVersion() != 28 {
+		t.Errorf("LatestVersion() = %d, want 28", LatestVersion())
 	}
 	if LatestLTSVersion() != 16 {
 		t.Errorf("LatestLTSVersion() = %d, want 16", LatestLTSVersion())
@@ -233,5 +245,30 @@ func TestLockfile_RequiredBazelVersion(t *testing.T) {
 	lf = &Lockfile{Version: 99}
 	if versions := lf.RequiredBazelVersion(); versions != nil {
 		t.Errorf("Expected nil for unknown version, got %v", versions)
+	}
+}
+
+// A release that the resolver supports must be in the lockfile version table.
+func TestEverySupportedBazelVersionHasALockfileVersion(t *testing.T) {
+	for _, release := range bazeltools.SupportedVersions() {
+		var major, minor, patch int
+		if _, err := fmt.Sscanf(release, "%d.%d.%d", &major, &minor, &patch); err != nil {
+			t.Fatalf("parse %q: %v", release, err)
+		}
+		if LockfileVersionForBazel(major, minor, patch) == -1 {
+			t.Errorf("no lockfile version for Bazel %s", release)
+		}
+	}
+}
+
+// KnownLockfileVersions and LatestVersion are written by hand, so they must be
+// held to the table.
+func TestKnownAndLatestVersionsFollowTheTable(t *testing.T) {
+	versions := slices.Sorted(maps.Keys(VersionMapping))
+	if got := KnownLockfileVersions(); !slices.Equal(got, versions) {
+		t.Errorf("KnownLockfileVersions() = %v, want %v", got, versions)
+	}
+	if got, want := LatestVersion(), slices.Max(versions); got != want {
+		t.Errorf("LatestVersion() = %d, want %d", got, want)
 	}
 }
